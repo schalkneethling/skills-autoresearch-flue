@@ -16,6 +16,7 @@ import {
   validateChangedScripts,
   validateSkillResearchPatch
 } from "../packages/skills-autoresearch/src/model-agent.js";
+import { EvalAgentRequest } from "../packages/skills-autoresearch/src/runner.js";
 import { createEvalSandbox } from "../packages/skills-autoresearch/src/sandbox.js";
 import { trackForEval } from "../packages/skills-autoresearch/src/project.js";
 import { score, syntheticConfig, syntheticEvals, tempProject, writeFixture } from "./helpers.js";
@@ -73,6 +74,44 @@ test("buildProduceModelRequest includes eval, mounted files, and target skill co
   expect(request.prompt).toContain("Target skill: release-summary");
   expect(request.prompt).toContain("SKILL.md");
   expect(request.prompt).toContain("Do not score your own work");
+});
+
+test("the producer prompt withholds grading criteria that the judge prompt keeps", async () => {
+  const root = await tempProject();
+  const evalCase = {
+    ...syntheticEvals.evals[0],
+    input: { file: "CHANGELOG.md" },
+    expectations: { must_include: ["answer-key-term"] },
+    scoring_dimensions: [{ id: "clarity", label: "Answer-key dimension label", max_score: 1 }]
+  };
+  await writeFixture(root, syntheticConfig, { evals: [evalCase] });
+  await writeFile(join(root, "input", "CHANGELOG.md"), "Added parser\n");
+  const agentRequest: EvalAgentRequest = {
+    evalCase,
+    track: trackForEval(syntheticConfig, evalCase.eval_type),
+    role: "task-producer",
+    model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+    sandbox: createEvalSandbox({
+      evalId: evalCase.id,
+      inputDir: join(root, "input"),
+      referenceDir: join(root, "reference"),
+      evalsDir: join(root, "evals"),
+      outputDir: join(root, "out")
+    })
+  };
+
+  const producerRequest = await buildProduceModelRequest(agentRequest);
+  const judgeRequest = await buildJudgeModelRequest(agentRequest, [{ path: "RESULT.md", contents: "Summary\n" }]);
+
+  expect(producerRequest.prompt).toContain('"id": "notes-001"');
+  expect(producerRequest.prompt).toContain('"title": "Summarise changes"');
+  expect(producerRequest.prompt).toContain('"file": "CHANGELOG.md"');
+  expect(producerRequest.prompt).not.toContain("answer-key-term");
+  expect(producerRequest.prompt).not.toContain("Answer-key dimension label");
+  expect(producerRequest.prompt).not.toContain("expectations");
+  expect(producerRequest.prompt).not.toContain("scoring_dimensions");
+  expect(judgeRequest.prompt).toContain("answer-key-term");
+  expect(judgeRequest.prompt).toContain("Answer-key dimension label");
 });
 
 test("ModelEvalAgent runs producer then judge and persists separate transcripts", async () => {
@@ -186,13 +225,13 @@ test("buildProduceModelRequest fails before provider calls when prompt budget is
     evals: [
       {
         ...syntheticEvals.evals[0],
-        expectations: { huge: "x".repeat(800_000) }
+        input: { huge: "x".repeat(800_000) }
       }
     ]
   });
   const evalCase = {
     ...syntheticEvals.evals[0],
-    expectations: { huge: "x".repeat(800_000) }
+    input: { huge: "x".repeat(800_000) }
   };
 
   await expect(

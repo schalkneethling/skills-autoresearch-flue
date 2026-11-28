@@ -1,4 +1,5 @@
 import { EvalAgentRequest } from "../runner.js";
+import { EvalCase } from "../schemas.js";
 import { formatFileSet, fencedJson, MountedFile } from "./shared.js";
 
 export interface ProducePromptInput {
@@ -7,6 +8,24 @@ export interface ProducePromptInput {
   inputFiles: MountedFile[];
   referenceFiles: MountedFile[];
   skillFiles: MountedFile[];
+}
+
+type ProducerTask = Pick<EvalCase, "id" | "eval_type" | "title" | "input">;
+
+/**
+ * Selects the eval case fields that describe the task. This is an allow-list:
+ * `expectations` and `scoring_dimensions` are the judge's grading criteria, and
+ * a producer that reads them is graded on following the checklist rather than
+ * on what the skill taught it. A new eval case field stays hidden from the
+ * producer until it is added here on purpose.
+ */
+function producerTask(evalCase: EvalCase): ProducerTask {
+  return {
+    id: evalCase.id,
+    eval_type: evalCase.eval_type,
+    title: evalCase.title,
+    input: evalCase.input
+  };
 }
 
 export function buildProducePrompt({
@@ -26,8 +45,8 @@ export function buildProducePrompt({
     "Only files under this workspace are authoritative for this producer phase.",
     "Available paths: ./input, ./reference, ./skill when present.",
     "",
-    "Eval case JSON:",
-    fencedJson(request.evalCase),
+    "Eval task JSON:",
+    fencedJson(producerTask(request.evalCase)),
     "",
     "Input files:",
     formatFileSet(inputFiles, `producer eval ${request.evalCase.id} input files`),
