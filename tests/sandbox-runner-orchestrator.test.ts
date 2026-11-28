@@ -170,7 +170,7 @@ test("orchestrator rejects missing configured judge role before baseline work", 
         "Configured Flue roles are not registered.",
         "release-notes-judge: roles.judge",
         "Available roles: skill-builder, task-producer",
-        "Define roles as markdown files in roles/ or .flue/roles/."
+        "Define each role as a Markdown file in roles/ or .flue/roles/ under the project root."
       ].join("(.|\n)*")
     )
   );

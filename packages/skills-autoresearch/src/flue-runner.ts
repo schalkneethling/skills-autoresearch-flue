@@ -11,7 +11,7 @@ import { createRunLog } from "./run-log.js";
 import { normalizeRunOptions, parseBudgetUsd } from "./run-options.js";
 import { readPackageVersion } from "./package-resources.js";
 
-export type RunnerMode = "smoke" | "research" | "determinize";
+export type RunnerMode = "baseline" | "smoke" | "research" | "determinize";
 
 export type RunnerOptions = {
   verbose: boolean;
@@ -29,10 +29,17 @@ export interface FlueRunnerDependencies {
 function usage(): string {
   return [
     "Usage:",
+    "  skills-autoresearch-flue baseline [options]",
     "  skills-autoresearch-flue smoke [options]",
     "  skills-autoresearch-flue research [options]",
     "  skills-autoresearch-flue determinize [options]",
     "  skills-autoresearch-flue --payload <json> [options]",
+    "",
+    "Commands:",
+    "  baseline     Generate workspace/baseline with model calls, then stop before research.",
+    "  smoke        Import and validate workspace/baseline without calling a model.",
+    "  research     Import workspace/baseline, then run research iterations.",
+    "  determinize  Write a read-only determinization report.",
     "",
     "Config-driven options:",
     "  --project <dir>         Project root. Defaults to current directory.",
@@ -43,7 +50,7 @@ function usage(): string {
     "  --catalog-root <dir>    Override the bundled deterministic-asset catalog root.",
     "  --output <dir>          Determinization artifact root.",
     "  --session <name>        Override the derived project-mode session name.",
-    "  --resume                Resume validated artifacts from an interrupted run.",
+    "  --resume                Resume validated artifacts from an interrupted baseline or research run.",
     "  --with-cleanup          Remove generated research artifacts before a fresh run.",
     "  --force-research        Research even when the baseline reaches target_score.",
     "  --budget-usd <amount>   Override config.json budget_usd for this run.",
@@ -287,10 +294,27 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
   }
 
   if (positionals.length !== 1 || !isRunnerMode(positionals[0])) {
-    throw new Error("Choose a config-driven command: smoke, research, or determinize. Use --help for usage.");
+    throw new Error("Choose a config-driven command: baseline, smoke, research, or determinize. Use --help for usage.");
   }
 
   const mode = positionals[0];
+  if (mode === "baseline") {
+    if (
+      [values["seed-skill"], values["guidance-skill"], values["with-cleanup"], values["force-research"]].some(
+        (value) => value !== undefined && value !== false
+      )
+    ) {
+      throw new Error(
+        "Baseline does not accept research-only seed, guidance, cleanup, or force options. " +
+          "A baseline runs with no skill mounted."
+      );
+    }
+    if (
+      [values.skill, values["context-root"], values["catalog-root"], values.output].some((value) => value !== undefined)
+    ) {
+      throw new Error("Baseline does not accept determinize-only skill, context, catalog, or output options.");
+    }
+  }
   if (
     mode === "determinize" &&
     [
@@ -347,7 +371,7 @@ export function buildConfigDrivenPayload(
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
   return {
     projectRoot,
-    ...(mode === "determinize" ? {} : { withBaseline: true, runResearch: mode === "research" }),
+    ...(mode === "determinize" ? {} : { withBaseline: mode !== "baseline", runResearch: mode === "research" }),
     sessionId: options.sessionId ?? `${basename(projectRoot)}-${mode}`,
     ...(options.seedSkillDir ? { seedSkillDir: options.seedSkillDir } : {}),
     ...(options.guidanceSkillDir ? { guidanceSkillDir: options.guidanceSkillDir } : {}),
@@ -363,7 +387,7 @@ export function buildConfigDrivenPayload(
 }
 
 function isRunnerMode(value: string): value is RunnerMode {
-  return value === "smoke" || value === "research" || value === "determinize";
+  return value === "baseline" || value === "smoke" || value === "research" || value === "determinize";
 }
 
 function parsePayload(value: string): Record<string, unknown> {

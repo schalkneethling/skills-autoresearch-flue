@@ -128,9 +128,45 @@ test("Flue runner builds config-driven smoke, research, and determinize payloads
   expect(formatFlueModelCallPreview("autoresearch")).toBeUndefined();
 });
 
+test("Flue runner builds a baseline payload that generates the baseline and stops before research", () => {
+  expect(parseRunnerArgs(["baseline", "--project", "/tmp/project"])).toEqual({
+    verbose: false,
+    writeRunLog: true,
+    payload: {
+      projectRoot: "/tmp/project",
+      withBaseline: false,
+      runResearch: false,
+      sessionId: "project-baseline"
+    }
+  });
+
+  expect(
+    parseRunnerArgs(["baseline", "--project", "/tmp/project", "--session", "retry", "--resume", "--budget-usd", "0.5"])
+  ).toEqual({
+    verbose: false,
+    writeRunLog: true,
+    payload: {
+      projectRoot: "/tmp/project",
+      withBaseline: false,
+      runResearch: false,
+      sessionId: "retry",
+      resume: true,
+      budgetUsd: 0.5
+    }
+  });
+});
+
+test("Flue runner rejects research-only options for the baseline command", () => {
+  expect(() => parseRunnerArgs(["baseline", "--seed-skill", "/tmp/skill"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["baseline", "--guidance-skill", "/tmp/skill"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["baseline", "--with-cleanup"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["baseline", "--force-research"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["baseline", "--skill", "/tmp/skill"])).toThrow(/determinize-only/u);
+});
+
 test("Flue runner rejects ambiguous modes and invalid concise overrides", () => {
-  expect(() => parseRunnerArgs([])).toThrow(/smoke, research, or determinize/u);
-  expect(() => parseRunnerArgs(["unknown"])).toThrow(/smoke, research, or determinize/u);
+  expect(() => parseRunnerArgs([])).toThrow(/baseline, smoke, research, or determinize/u);
+  expect(() => parseRunnerArgs(["unknown"])).toThrow(/baseline, smoke, research, or determinize/u);
   expect(() => parseRunnerArgs(["research", "--payload", "{}"])).toThrow(/either/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd=-1"])).toThrow(/non-negative/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd", ""])).toThrow(/non-negative/u);
@@ -155,6 +191,29 @@ test("model-free smoke bypasses the Flue runtime", async () => {
     ).resolves.toBe(0);
     expect(runtime).not.toHaveBeenCalled();
     expect(stdout.mock.calls.flat().join("")).toContain("Run complete: score");
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+  }
+});
+
+test("the baseline command generates through the Flue runtime", async () => {
+  const result = {
+    completedIterations: 0,
+    normalizedScore: 0.5,
+    cost: { actual: { totalCalls: 2 } },
+    events: ["baseline-generated"]
+  };
+  const runtime = vi.fn(async () => result) as unknown as NonNullable<FlueRunnerDependencies["withRuntime"]>;
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+  try {
+    await expect(
+      runFlueCommand(["baseline", "--project", fixtureProject, "--no-run-log"], { withRuntime: runtime })
+    ).resolves.toBe(0);
+    expect(runtime).toHaveBeenCalledTimes(1);
+    expect(stdout.mock.calls.flat().join("")).toContain("Run complete: score 0.500; iterations 0; model calls 2");
   } finally {
     stdout.mockRestore();
     stderr.mockRestore();

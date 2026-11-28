@@ -49,7 +49,7 @@ The `seed-skill/` directory can exist even though the baseline will not mount it
 From the root of this harness checkout, run:
 
 ```bash
-varlock run -- pnpm run flue:run -- --payload '{"projectRoot":"path/to/my-autoresearch-project","runResearch":false,"sessionId":"my-baseline"}'
+varlock run -- pnpm run autoresearch -- baseline --project path/to/my-autoresearch-project
 ```
 
 Omit `withBaseline` so the harness generates a fresh model-backed baseline. Use `runResearch:false` so the run stops after baseline generation and aggregation.

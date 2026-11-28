@@ -168,3 +168,16 @@ test("parses judge score JSON and rejects unknown dimensions", () => {
   expect(() => parseEvalScore(bad, evalCase, track)).toThrow(/unknown dimensions/);
   expect(() => parseEvalScore(`\`\`\`json\n${response}\n\`\`\``, evalCase, track)).toThrow(/not valid JSON/);
 });
+
+test("imports a harness-generated eval directory without task.md, input, or output", async () => {
+  const baseline = join(await tempProject(), "baseline");
+  await mkdir(join(baseline, "generated"), { recursive: true });
+  await mkdir(join(baseline, "incomplete", "output"), { recursive: true });
+  await writeFile(join(baseline, "generated", "producer-flue-transcript.json"), "{}");
+  await writeFile(join(baseline, "summary.json"), "{}");
+  await writeFile(join(baseline, "scores-0.json"), JSON.stringify(score("generated", "type", "track")));
+
+  const imported = await importBaselineArtefacts(baseline, ["generated", "incomplete"]);
+
+  expect(imported.missing).toEqual([join(baseline, "incomplete", "input"), join(baseline, "incomplete", "task.md")]);
+});

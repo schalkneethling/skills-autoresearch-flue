@@ -32,7 +32,7 @@ pnpm run autoresearch -- smoke --project path/to/my-autoresearch-project
 If no baseline exists yet, generate one:
 
 ```bash
-varlock run -- pnpm run flue:run -- --payload '{"projectRoot":"path/to/my-autoresearch-project","runResearch":false,"sessionId":"my-baseline"}'
+varlock run -- pnpm run autoresearch -- baseline --project path/to/my-autoresearch-project
 ```
 
 ## Step 2: Run Research

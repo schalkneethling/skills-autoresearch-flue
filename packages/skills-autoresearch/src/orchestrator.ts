@@ -76,6 +76,8 @@ export type RunEvent =
   | { type: "budget-reached"; budgetUsd: number; actualCostUsd: number; completedIterations: number }
   | { type: "aggregated"; aggregate: AggregateReport };
 
+const BASELINE_SUMMARY_FILE = "summary.json";
+
 export interface ScoreRegression {
   evalId: string;
   baselineScore: number;
@@ -154,6 +156,9 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
 
   const aggregate = aggregateScores(project.config, baselineScores);
   emit({ type: "aggregated", aggregate });
+  if (!runOptions.withBaseline) {
+    await persistGeneratedBaselineSummary(projectLayout(project.root).baselineDir, aggregate);
+  }
 
   if (
     runOptions.runResearch &&
@@ -274,13 +279,18 @@ async function generateInitialBaseline(
     throw new Error("No eval agent was provided to generate the initial baseline run");
   }
 
+  const outputRoot = projectLayout(project.root).baselineDir;
+  await assertNoExistingBaselineArtifacts(
+    outputRoot,
+    project.evals.evals.map((evalCase) => evalCase.id)
+  );
+
   emit({
     type: "baseline-started",
     evals: project.evals.evals.length,
     countsTowardIterations: false
   });
 
-  const outputRoot = projectLayout(project.root).baselineDir;
   const baselineScores = await runWithConcurrency(
     project.evals.evals,
     project.config.max_concurrency,
@@ -317,6 +327,31 @@ async function generateInitialBaseline(
   );
   emit({ type: "baseline-generated", scores: baselineScores.length });
   return baselineScores;
+}
+
+/**
+ * Baseline artifacts are written with exclusive create, so generating over an
+ * existing baseline would pay for a producer call and then fail on the first
+ * write. Refuse before any model call instead. Only names the harness itself
+ * writes count as a conflict, so an unrelated file such as `.DS_Store` does
+ * not block a run.
+ */
+async function assertNoExistingBaselineArtifacts(baselineDir: string, evalIds: string[]): Promise<void> {
+  let entries: string[];
+  try {
+    entries = await readdir(baselineDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const generatedNames = new Set([...evalIds, BASELINE_SUMMARY_FILE]);
+  const conflicts = entries.filter((entry) => generatedNames.has(entry) || /^scores-\d+\.json$/u.test(entry)).sort();
+  if (conflicts.length === 0) return;
+  throw new Error(
+    `Cannot generate a fresh baseline: workspace/baseline already contains artifacts (${conflicts.join(", ")}) ` +
+      `in ${baselineDir}. Move or remove that directory to generate a new baseline, ` +
+      "or pass --resume to continue an interrupted one."
+  );
 }
 
 async function resumeInitialBaseline(
@@ -921,6 +956,19 @@ async function persistEvalScore(dir: string, index: number, score: EvalScore): P
   await writeFile(join(dir, `scores-${index}.json`), `${JSON.stringify(score, null, 2)}\n`, {
     flag: "wx"
   });
+}
+
+/**
+ * Importing a baseline requires `summary.json`, so a generated baseline must
+ * write one. A resumed baseline that already completed keeps its summary.
+ */
+async function persistGeneratedBaselineSummary(baselineDir: string, aggregate: AggregateReport): Promise<void> {
+  await mkdir(baselineDir, { recursive: true });
+  try {
+    await persistAggregate(join(baselineDir, BASELINE_SUMMARY_FILE), aggregate);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
 }
 
 async function persistAggregate(path: string, aggregate: AggregateReport): Promise<void> {
