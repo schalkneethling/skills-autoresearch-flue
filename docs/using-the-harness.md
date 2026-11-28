@@ -319,6 +319,8 @@ Set `guidance_skill` only when the guidance source should differ from the starti
 
 Keep early alpha evals small and concrete. One or two focused evals produce better debugging signal than a broad suite.
 
+`expectations` and `scoring_dimensions` are grading criteria for the judge. The producer never sees them, because a producer that reads the checklist is graded on following the checklist rather than on what the skill taught it. Put everything the producer needs to do the task in `title`, `input`, and the files under `input/`.
+
 ## Rubric
 
 `evals/rubric.md` should say what a high-quality output must do. The judge sees this context through the project files and eval case, so be direct:
@@ -339,14 +341,14 @@ Put task inputs under `input/` and stable supporting material under `reference/`
 
 The producer sees:
 
-- eval case JSON
+- the eval task: only the `id`, `eval_type`, `title`, and `input` fields of the eval case
 - input files
 - reference files
 - candidate skill files
 
 The judge sees:
 
-- eval case JSON
+- the full eval case JSON, including `expectations` and `scoring_dimensions`
 - rubric files
 - reference files
 - producer output files
