@@ -24,7 +24,7 @@ This makes the comparison easier to interpret.
 For each producer model, generate a baseline:
 
 ```bash
-varlock run -- pnpm run flue:run -- --payload '{"projectRoot":"path/to/my-autoresearch-project","runResearch":false,"sessionId":"baseline-haiku"}'
+varlock run -- pnpm run autoresearch -- baseline --project path/to/my-autoresearch-project --session baseline-haiku
 ```
 
 Record:

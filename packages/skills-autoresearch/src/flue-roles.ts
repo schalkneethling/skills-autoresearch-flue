@@ -77,7 +77,7 @@ export function validateConfiguredFlueRoles(config: ProjectConfig, availableRole
       "Missing roles:",
       ...missingLines,
       `Available roles: ${availableLine}`,
-      "Define roles as markdown files in roles/ or .flue/roles/."
+      "Define each role as a Markdown file in roles/ or .flue/roles/ under the project root."
     ].join("\n")
   );
 }

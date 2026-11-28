@@ -211,3 +211,35 @@ test("dry run previews, tracks, persists, and stops after the observed budget is
   expect(result.cost.actual.costUsd).toBeGreaterThan(0.01);
   await expect(readFile(join(root, "workspace", "cost-summary.json"), "utf8")).resolves.toContain("baseline_producer");
 });
+
+test("baseline generation refuses to start over existing baseline artifacts before any model call", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const baselineDir = join(root, "workspace", "baseline");
+  await mkdir(baselineDir, { recursive: true });
+  await writeFile(join(baselineDir, "scores-0.json"), "{}\n");
+  await mkdir(join(baselineDir, syntheticEvals.evals[0].id));
+  const client = new QueueModelClient([]);
+
+  await expect(orchestrateBaseline({ projectRoot: root, agent: new ModelEvalAgent(client) })).rejects.toThrow(
+    /workspace\/baseline already contains artifacts \(notes-001, scores-0\.json\).*--resume/su
+  );
+  expect(client.requests).toHaveLength(0);
+});
+
+test("baseline generation ignores files the harness does not write", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  await mkdir(join(root, "workspace", "baseline"), { recursive: true });
+  await writeFile(join(root, "workspace", "baseline", ".DS_Store"), "");
+  const evalCase = syntheticEvals.evals[0];
+  const client = new QueueModelClient([
+    JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Summary\n" }] }),
+    JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", 1))
+  ]);
+
+  const result = await orchestrateBaseline({ projectRoot: root, agent: new ModelEvalAgent(client) });
+
+  expect(result.baselineScores).toHaveLength(1);
+  expect(client.requests).toHaveLength(2);
+});

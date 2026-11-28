@@ -164,7 +164,7 @@ Notes:
 - `models.judge` scores producer outputs.
 - `models.researcher` patches the skill.
 - `tracks[].eval_type` must match the eval cases.
-- `tracks[].role` and `roles.judge` refer to Flue roles in the harness checkout under `.flue/roles/`.
+- `tracks[].role`, `roles.judge`, and `roles.skill_builder` are role labels. Each label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the autoresearch project root, for example `roles/eval-judge.md`. The harness refuses to run when one is missing. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point.
 
 ## Write Eval Cases
 
@@ -303,11 +303,13 @@ To generate the initial baseline with the harness instead of importing one, vali
 pnpm run env:check
 ```
 
-Then run without `withBaseline`:
+Then run the `baseline` command:
 
 ```bash
-varlock run -- pnpm run flue:run -- --payload '{"projectRoot":"path/to/project-root","runResearch":false,"sessionId":"my-baseline"}'
+varlock run -- pnpm run autoresearch -- baseline --project path/to/project-root
 ```
+
+The command refuses to start when `workspace/baseline/` already holds score files or eval output directories. Move that directory aside first, or add `--resume` to continue an interrupted baseline.
 
 Expected generated-baseline events include `baseline-started` and `baseline-generated`.
 
