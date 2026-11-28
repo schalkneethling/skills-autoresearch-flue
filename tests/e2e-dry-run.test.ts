@@ -243,3 +243,21 @@ test("baseline generation ignores files the harness does not write", async () =>
   expect(result.baselineScores).toHaveLength(1);
   expect(client.requests).toHaveLength(2);
 });
+
+test("a generated baseline writes its summary and imports cleanly on the next run", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const evalCase = syntheticEvals.evals[0];
+  const client = new QueueModelClient([
+    JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Summary\n" }] }),
+    JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", 0.5))
+  ]);
+
+  const generated = await orchestrateBaseline({ projectRoot: root, agent: new ModelEvalAgent(client) });
+  const summary = JSON.parse(await readFile(join(root, "workspace", "baseline", "summary.json"), "utf8")) as unknown;
+  const imported = await orchestrateBaseline({ projectRoot: root, withBaseline: true });
+
+  expect(summary).toEqual(generated.aggregate);
+  expect(imported.baselineScores).toEqual(generated.baselineScores);
+  expect(client.requests).toHaveLength(2);
+});

@@ -76,6 +76,8 @@ export type RunEvent =
   | { type: "budget-reached"; budgetUsd: number; actualCostUsd: number; completedIterations: number }
   | { type: "aggregated"; aggregate: AggregateReport };
 
+const BASELINE_SUMMARY_FILE = "summary.json";
+
 export interface ScoreRegression {
   evalId: string;
   baselineScore: number;
@@ -154,6 +156,9 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
 
   const aggregate = aggregateScores(project.config, baselineScores);
   emit({ type: "aggregated", aggregate });
+  if (!runOptions.withBaseline) {
+    await persistGeneratedBaselineSummary(projectLayout(project.root).baselineDir, aggregate);
+  }
 
   if (
     runOptions.runResearch &&
@@ -339,7 +344,7 @@ async function assertNoExistingBaselineArtifacts(baselineDir: string, evalIds: s
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  const generatedNames = new Set(evalIds);
+  const generatedNames = new Set([...evalIds, BASELINE_SUMMARY_FILE]);
   const conflicts = entries.filter((entry) => generatedNames.has(entry) || /^scores-\d+\.json$/u.test(entry)).sort();
   if (conflicts.length === 0) return;
   throw new Error(
@@ -951,6 +956,19 @@ async function persistEvalScore(dir: string, index: number, score: EvalScore): P
   await writeFile(join(dir, `scores-${index}.json`), `${JSON.stringify(score, null, 2)}\n`, {
     flag: "wx"
   });
+}
+
+/**
+ * Importing a baseline requires `summary.json`, so a generated baseline must
+ * write one. A resumed baseline that already completed keeps its summary.
+ */
+async function persistGeneratedBaselineSummary(baselineDir: string, aggregate: AggregateReport): Promise<void> {
+  await mkdir(baselineDir, { recursive: true });
+  try {
+    await persistAggregate(join(baselineDir, BASELINE_SUMMARY_FILE), aggregate);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
 }
 
 async function persistAggregate(path: string, aggregate: AggregateReport): Promise<void> {

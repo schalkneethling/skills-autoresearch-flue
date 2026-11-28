@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { PRODUCER_TRANSCRIPTS } from "./project-layout.js";
 import { EvalScore, EvalScoreSchema, parseWithSchema } from "./schemas.js";
 
 export interface BaselineImport {
@@ -25,6 +26,21 @@ async function exists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * A harness-generated eval directory holds a producer transcript, which records
+ * the task, the input files the producer was given, and the output files it
+ * wrote. Those output files sit at whatever relative paths the producer chose,
+ * so there is no fixed `output/` directory to require. A hand-assembled
+ * directory has no transcript, so it must carry `task.md`, `input/`, and
+ * `output/` to document the same.
+ */
+async function isHarnessGenerated(evalDir: string): Promise<boolean> {
+  for (const transcript of PRODUCER_TRANSCRIPTS) {
+    if (await exists(join(evalDir, transcript))) return true;
+  }
+  return false;
 }
 
 async function listFiles(dir: string): Promise<string[]> {
@@ -154,7 +170,8 @@ export async function importBaselineArtefacts(baselineDir: string, expectedEvalI
       missing.push(evalDir);
       continue;
     }
-    for (const required of [inputDir, outputDir, taskPath]) {
+    const requiredPaths = (await isHarnessGenerated(evalDir)) ? [] : [inputDir, outputDir, taskPath];
+    for (const required of requiredPaths) {
       if (!(await exists(required))) {
         missing.push(required);
       }
