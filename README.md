@@ -43,6 +43,7 @@ pnpm test
 pnpm run typecheck
 pnpm run build
 varlock run -- pnpm run autoresearch -- baseline --project path/to/project
+varlock run -- pnpm run autoresearch -- evaluate --project path/to/project
 pnpm run autoresearch -- smoke --project path/to/project
 varlock run -- pnpm run autoresearch -- research --project path/to/project
 node packages/skills-autoresearch/dist/bin/skills-autoresearch.js determinize report --project path/to/project --response-file path/to/analysis-response.json
@@ -53,7 +54,7 @@ pnpm run alpha:determinize
 
 The `baseline`, `smoke`, `research`, and `determinize` commands derive normal payload fields and the session name, use project configuration, and avoid inline JSON. The application CLI also accepts `--payload` for advanced debugging; Flue 2 is started, addressed, and stopped inside the process rather than through `flue run`.
 
-`baseline` generates `workspace/baseline/` with model calls and stops before research. `smoke` and `research` import that baseline.
+`baseline` generates `workspace/baseline/` with model calls and stops before research. `smoke` and `research` import that baseline. `evaluate` scores one skill unchanged into `workspace/evaluations/<label>/` and runs no researcher.
 
 `alpha:smoke` imports a committed baseline and does not call a model.
 

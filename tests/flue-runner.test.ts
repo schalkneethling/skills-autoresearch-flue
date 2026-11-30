@@ -164,9 +164,54 @@ test("Flue runner rejects research-only options for the baseline command", () =>
   expect(() => parseRunnerArgs(["baseline", "--skill", "/tmp/skill"])).toThrow(/determinize-only/u);
 });
 
+test("Flue runner builds an evaluate payload for scoring a fixed skill", () => {
+  expect(parseRunnerArgs(["evaluate", "--project", "/tmp/project"])).toEqual({
+    verbose: false,
+    writeRunLog: true,
+    workflow: "evaluate",
+    payload: { projectRoot: "/tmp/project", sessionId: "project-evaluate" }
+  });
+
+  expect(
+    parseRunnerArgs([
+      "evaluate",
+      "--project",
+      "/tmp/project",
+      "--skill",
+      "/tmp/skill",
+      "--label",
+      "seed-run-2",
+      "--budget-usd",
+      "1.5"
+    ])
+  ).toEqual({
+    verbose: false,
+    writeRunLog: true,
+    workflow: "evaluate",
+    payload: {
+      projectRoot: "/tmp/project",
+      sessionId: "project-evaluate",
+      skillDir: "/tmp/skill",
+      label: "seed-run-2",
+      budgetUsd: 1.5
+    }
+  });
+});
+
+test("Flue runner rejects options that do not apply to evaluate, and --label elsewhere", () => {
+  expect(() => parseRunnerArgs(["evaluate", "--seed-skill", "/tmp/skill"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["evaluate", "--guidance-skill", "/tmp/skill"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["evaluate", "--resume"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["evaluate", "--with-cleanup"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["evaluate", "--force-research"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["evaluate", "--output", "/tmp/out"])).toThrow(/determinize-only/u);
+  expect(() => parseRunnerArgs(["research", "--label", "x"])).toThrow(/--label applies only to evaluate/u);
+  expect(() => parseRunnerArgs(["--payload", "{}", "--label", "x"])).toThrow(/either/u);
+});
+
 test("Flue runner rejects ambiguous modes and invalid concise overrides", () => {
-  expect(() => parseRunnerArgs([])).toThrow(/baseline, smoke, research, or determinize/u);
-  expect(() => parseRunnerArgs(["unknown"])).toThrow(/baseline, smoke, research, or determinize/u);
+  expect(() => parseRunnerArgs([])).toThrow(/baseline, evaluate, smoke, research, or determinize/u);
+  expect(() => parseRunnerArgs(["unknown"])).toThrow(/baseline, evaluate, smoke, research, or determinize/u);
   expect(() => parseRunnerArgs(["research", "--payload", "{}"])).toThrow(/either/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd=-1"])).toThrow(/non-negative/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd", ""])).toThrow(/non-negative/u);
@@ -214,6 +259,33 @@ test("the baseline command generates through the Flue runtime", async () => {
     ).resolves.toBe(0);
     expect(runtime).toHaveBeenCalledTimes(1);
     expect(stdout.mock.calls.flat().join("")).toContain("Run complete: score 0.500; iterations 0; model calls 2");
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+  }
+});
+
+test("the evaluate command scores through the Flue runtime and prints a compact summary", async () => {
+  const result = {
+    label: "seed-skill",
+    evaluationDir: "/tmp/project/workspace/evaluations/seed-skill",
+    normalizedScore: 0.875,
+    cost: { actual: { totalCalls: 16, costUsd: 0.79 } },
+    events: ["evaluation-scored"]
+  };
+  const runtime = vi.fn(async () => result) as unknown as NonNullable<FlueRunnerDependencies["withRuntime"]>;
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+  try {
+    await expect(
+      runFlueCommand(["evaluate", "--project", fixtureProject, "--no-run-log"], { withRuntime: runtime })
+    ).resolves.toBe(0);
+    expect(runtime).toHaveBeenCalledTimes(1);
+    expect(stdout.mock.calls.flat().join("")).toContain(
+      "Evaluation complete: score 0.875; model calls 16; observed cost $0.7900; " +
+        "results /tmp/project/workspace/evaluations/seed-skill"
+    );
   } finally {
     stdout.mockRestore();
     stderr.mockRestore();

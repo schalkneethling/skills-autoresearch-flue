@@ -459,6 +459,7 @@ The simple commands derive common payload fields for you:
 
 - `--project` defaults to the current directory.
 - `baseline` sets `withBaseline:false` and `runResearch:false`.
+- `evaluate` sets neither field. It carries `skillDir` and `label` when you pass `--skill` and `--label`.
 - `smoke` sets `withBaseline:true` and `runResearch:false`.
 - `research` sets `withBaseline:true` and `runResearch:true`.
 - The session name is derived from the project directory and command.
@@ -517,6 +518,35 @@ A fresh run should return events including `baseline-started`, `baseline-generat
 ```text
 path/to/my-autoresearch-project/workspace/baseline/
 ```
+
+## Score A Skill Unchanged
+
+Use `evaluate` to measure one skill exactly as it is. The producer runs every eval with the skill mounted, the judge scores each output, and no researcher runs, so the skill is never changed:
+
+```bash
+varlock run -- pnpm run autoresearch -- evaluate --project path/to/my-autoresearch-project
+```
+
+Use it to answer questions the research loop cannot: how the seed skill scores before any research, whether a hand-edited skill still holds up, or how a candidate from an earlier run scores again.
+
+- `--skill <dir>` chooses the skill. It defaults to `origin_skill` from `config.json`.
+- `--label <name>` names the result directory. It defaults to the skill directory's name. Each label can be used once, so pass a new label to score the same skill again, for example `--label seed-run-2`.
+- `--budget-usd <amount>` caps observed spend.
+
+The command makes one producer call and one judge call per eval. It writes:
+
+```text
+workspace/evaluations/<label>/
+  skill/               snapshot of the skill that was scored
+  outputs/<eval-id>/   producer output and transcripts
+  scores-<n>.json
+  summary.json
+  cost-summary.json
+```
+
+`evaluate` does not read or change `workspace/baseline/` or `workspace/iterations/`, and `--with-cleanup` leaves `workspace/evaluations/` in place. To compare a skill with the no-skill baseline, compare `workspace/evaluations/<label>/summary.json` with `workspace/baseline/summary.json`. Each eval runs once, so treat small differences between two results as noise.
+
+The command refuses to start when the label already exists. It does not support `--resume`: after an interrupted run, move the partial directory aside and run again.
 
 ## Run Autoresearch
 

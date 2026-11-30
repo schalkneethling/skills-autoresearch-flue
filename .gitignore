@@ -34,6 +34,7 @@ test-results/
 # generated autoresearch artifacts
 **/workspace/.phase-workspaces/
 **/workspace/iterations/
+**/workspace/evaluations/
 **/workspace/cost-summary.json
 **/workspace/run-logs/
 **/workspace/determinization/

@@ -1,0 +1,147 @@
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { aggregateScores, AggregateReport } from "./aggregate.js";
+import { createModelCallPreview, ModelRunCostSummary, ModelRunCostTracker } from "./cost.js";
+import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
+import { copySkillSnapshot, persistAggregate, persistEvalScore, RunEvent } from "./orchestrator.js";
+import { loadProject, ProjectInputs } from "./project.js";
+import { projectLayout } from "./project-layout.js";
+import { EvalAgent, runEval, runWithConcurrency } from "./runner.js";
+import { EvalScore } from "./schemas.js";
+
+export interface EvaluateSkillOptions {
+  projectRoot: string;
+  /** Skill to score. Defaults to `origin_skill` from the project config. */
+  skillDir?: string;
+  /** Name of the evaluation directory. Defaults to the skill directory's name. */
+  label?: string;
+  budgetUsd?: number;
+  agent: EvalAgent;
+  onEvent?: (event: RunEvent) => void;
+}
+
+export interface EvaluationResult {
+  label: string;
+  evaluationDir: string;
+  skillDir: string;
+  scores: EvalScore[];
+  aggregate: AggregateReport;
+  cost: ModelRunCostSummary;
+  events: RunEvent[];
+}
+
+const SAFE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+
+/**
+ * Scores one skill exactly as it is: the producer runs every eval with the
+ * skill mounted and the judge scores each output. No researcher runs, so the
+ * skill is never changed. The scored skill is snapshotted beside the results,
+ * which keeps the evidence valid if the source skill is edited later.
+ */
+export async function evaluateSkill(options: EvaluateSkillOptions): Promise<EvaluationResult> {
+  const events: RunEvent[] = [];
+  const emit = (event: RunEvent): void => {
+    events.push(event);
+    options.onEvent?.(event);
+  };
+  const project = await loadProject(options.projectRoot);
+  emit({ type: "project-loaded", root: project.root });
+  validateConfiguredFlueRoles(project.config, await loadAvailableFlueRoles(project.root));
+
+  const skillDir = await resolveSkillDir(project, options.skillDir);
+  const label = validateLabel(options.label ?? basename(skillDir));
+  const evaluationDir = projectLayout(project.root).evaluationDir(label);
+  await assertNewEvaluation(evaluationDir, label);
+
+  const costTracker = new ModelRunCostTracker(
+    createModelCallPreview(project, { withBaseline: true, evaluateSkill: true }),
+    options.budgetUsd ?? project.config.budget_usd
+  );
+  emit({ type: "cost-preview", summary: costTracker.summary() });
+
+  await mkdir(evaluationDir, { recursive: true });
+  const snapshotDir = join(evaluationDir, "skill");
+  await copySkillSnapshot(skillDir, snapshotDir);
+  emit({ type: "evaluation-started", label, skillDir, evals: project.evals.evals.length });
+
+  const outputRoot = join(evaluationDir, "outputs");
+  const total = project.evals.evals.length;
+  const scores = await runWithConcurrency(
+    project.evals.evals,
+    project.config.max_concurrency,
+    async (evalCase, index) => {
+      emit({ type: "eval-started", phase: "evaluation", evalId: evalCase.id, index: index + 1, total });
+      const score = await runEval(
+        {
+          config: project.config,
+          projectRoot: project.root,
+          evalCase,
+          baseline: false,
+          targetSkillDir: snapshotDir,
+          outputRoot,
+          costTracker
+        },
+        options.agent
+      );
+      await persistEvalScore(evaluationDir, index, score);
+      emit({
+        type: "eval-completed",
+        phase: "evaluation",
+        evalId: evalCase.id,
+        index: index + 1,
+        total,
+        outputDir: join(outputRoot, evalCase.id)
+      });
+      return score;
+    }
+  );
+
+  const aggregate = aggregateScores(project.config, scores);
+  await persistAggregate(join(evaluationDir, "summary.json"), aggregate);
+  const cost = costTracker.summary();
+  await writeFile(join(evaluationDir, "cost-summary.json"), `${JSON.stringify(cost, null, 2)}\n`, { flag: "wx" });
+  emit({ type: "evaluation-scored", label, evaluationDir, aggregate });
+
+  return { label, evaluationDir, skillDir, scores, aggregate, cost, events };
+}
+
+async function resolveSkillDir(project: ProjectInputs, skillDir: string | undefined): Promise<string> {
+  const configured = skillDir ?? project.config.origin_skill;
+  if (!configured) {
+    throw new Error("No skill directory was provided. Pass --skill or set origin_skill in config.json.");
+  }
+  const resolved = skillDir ? resolve(skillDir) : resolve(project.root, configured);
+  try {
+    await stat(resolved);
+  } catch (error) {
+    throw new Error(`Skill directory was not found: ${resolved}`, { cause: error });
+  }
+  return resolved;
+}
+
+function validateLabel(label: string): string {
+  if (!SAFE_LABEL.test(label)) {
+    throw new Error(
+      `Evaluation label "${label}" is not valid. Use letters, numbers, dots, underscores, or hyphens, ` +
+        "starting with a letter or number."
+    );
+  }
+  return label;
+}
+
+/**
+ * Evaluation artifacts are written with exclusive create. Refusing here, before
+ * any model call, avoids paying for a producer call that then fails on write.
+ */
+async function assertNewEvaluation(evaluationDir: string, label: string): Promise<void> {
+  try {
+    await stat(evaluationDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  throw new Error(
+    `Cannot start: evaluation "${label}" already exists at ${evaluationDir}. ` +
+      "Pass --label with a new name to keep both, or move that directory aside."
+  );
+}

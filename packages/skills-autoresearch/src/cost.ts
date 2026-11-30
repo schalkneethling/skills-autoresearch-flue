@@ -83,7 +83,7 @@ const EMPTY_USAGE: ModelUsageSummary = {
 
 export function createModelCallPreview(
   project: ProjectInputs,
-  options: { withBaseline?: boolean; runResearch?: boolean; modelBacked?: boolean }
+  options: { withBaseline?: boolean; runResearch?: boolean; evaluateSkill?: boolean; modelBacked?: boolean }
 ): ModelCallPreview {
   const evalCount = project.evals.evals.length;
   const maxIterations = project.config.max_iterations;
@@ -99,6 +99,11 @@ export function createModelCallPreview(
       calls.researcher = maxIterations;
       calls.iteration_producer = evalCount * maxIterations;
       calls.iteration_judge = evalCount * maxIterations;
+    }
+    if (options.evaluateSkill) {
+      // Scoring a fixed skill is one producer and one judge call per eval, with no researcher.
+      calls.iteration_producer = evalCount;
+      calls.iteration_judge = evalCount;
     }
   }
 
