@@ -182,8 +182,9 @@ async function runEvaluatePayload(
   return runWithRuntime(async (dispatcher) => {
     const result = await evaluateSkill({
       projectRoot,
-      ...(skillDir && { skillDir }),
-      ...(label && { label }),
+      // Forward empty strings so evaluateSkill rejects them instead of scoring a default.
+      ...(skillDir !== undefined && { skillDir }),
+      ...(label !== undefined && { label }),
       ...(budgetUsd !== undefined && { budgetUsd }),
       agent: new FlueEvalAgent(dispatcher),
       onEvent: (event) => writeRunEvent(event, verbose, runLog)
@@ -453,8 +454,8 @@ export function buildConfigDrivenPayload(
     sessionId: options.sessionId ?? `${basename(projectRoot)}-${mode}`,
     ...(options.seedSkillDir ? { seedSkillDir: options.seedSkillDir } : {}),
     ...(options.guidanceSkillDir ? { guidanceSkillDir: options.guidanceSkillDir } : {}),
-    ...(options.skillDir ? { skillDir: options.skillDir } : {}),
-    ...(options.label ? { label: options.label } : {}),
+    ...(options.skillDir !== undefined ? { skillDir: options.skillDir } : {}),
+    ...(options.label !== undefined ? { label: options.label } : {}),
     ...(options.contextRoot ? { contextRoot: options.contextRoot } : {}),
     ...(options.catalogRoot ? { catalogRoot: options.catalogRoot } : {}),
     ...(options.outputRoot ? { outputRoot: options.outputRoot } : {}),

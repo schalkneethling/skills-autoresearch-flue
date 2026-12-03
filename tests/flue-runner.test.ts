@@ -198,6 +198,15 @@ test("Flue runner builds an evaluate payload for scoring a fixed skill", () => {
   });
 });
 
+test("Flue runner forwards empty evaluate --label and --skill so they are rejected, not defaulted", () => {
+  expect(
+    parseRunnerArgs(["evaluate", "--project", "/tmp/project", "--skill", "", "--label", ""]).payload
+  ).toMatchObject({
+    skillDir: "",
+    label: ""
+  });
+});
+
 test("Flue runner rejects options that do not apply to evaluate, and --label elsewhere", () => {
   expect(() => parseRunnerArgs(["evaluate", "--seed-skill", "/tmp/skill"])).toThrow(/research-only/u);
   expect(() => parseRunnerArgs(["evaluate", "--guidance-skill", "/tmp/skill"])).toThrow(/research-only/u);

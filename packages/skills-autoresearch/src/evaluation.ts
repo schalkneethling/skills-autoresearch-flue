@@ -1,5 +1,5 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
 import { createModelCallPreview, ModelRunCostSummary, ModelRunCostTracker } from "./cost.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
@@ -59,7 +59,7 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
   );
   emit({ type: "cost-preview", summary: costTracker.summary() });
 
-  await mkdir(evaluationDir, { recursive: true });
+  await claimEvaluationDir(evaluationDir, label);
   const snapshotDir = join(evaluationDir, "skill");
   await copySkillSnapshot(skillDir, snapshotDir);
   emit({ type: "evaluation-started", label, skillDir, evals: project.evals.evals.length });
@@ -106,6 +106,9 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
 }
 
 async function resolveSkillDir(project: ProjectInputs, skillDir: string | undefined): Promise<string> {
+  if (skillDir === "") {
+    throw new Error("--skill must not be empty. Omit it to score origin_skill from config.json.");
+  }
   const configured = skillDir ?? project.config.origin_skill;
   if (!configured) {
     throw new Error("No skill directory was provided. Pass --skill or set origin_skill in config.json.");
@@ -140,7 +143,27 @@ async function assertNewEvaluation(evaluationDir: string, label: string): Promis
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  throw new Error(
+  throw evaluationExistsError(evaluationDir, label);
+}
+
+/**
+ * Creates the evaluation directory without `recursive`, so the call fails when
+ * the directory already exists. Two runs started together with one label can
+ * both pass `assertNewEvaluation`; only one of them can create the directory,
+ * and the other stops here before it makes a model call.
+ */
+async function claimEvaluationDir(evaluationDir: string, label: string): Promise<void> {
+  await mkdir(dirname(evaluationDir), { recursive: true });
+  try {
+    await mkdir(evaluationDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw evaluationExistsError(evaluationDir, label);
+    throw error;
+  }
+}
+
+function evaluationExistsError(evaluationDir: string, label: string): Error {
+  return new Error(
     `Cannot start: evaluation "${label}" already exists at ${evaluationDir}. ` +
       "Pass --label with a new name to keep both, or move that directory aside."
   );

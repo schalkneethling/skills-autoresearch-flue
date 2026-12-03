@@ -129,3 +129,30 @@ test("evaluateSkill reports a missing skill directory before any model call", as
   );
   expect(client.requests).toHaveLength(0);
 });
+
+test("evaluateSkill lets only one of two concurrent runs with the same label make model calls", async () => {
+  const { root } = await projectWithSkill();
+  const first = new QueueModelClient(producerThenJudge(1));
+  const second = new QueueModelClient(producerThenJudge(1));
+
+  const results = await Promise.allSettled([
+    evaluateSkill({ projectRoot: root, agent: new ModelEvalAgent(first) }),
+    evaluateSkill({ projectRoot: root, agent: new ModelEvalAgent(second) })
+  ]);
+
+  const rejected = results.filter((result) => result.status === "rejected");
+  expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+  expect(rejected).toHaveLength(1);
+  expect(String(rejected[0].reason)).toMatch(/evaluation "seed-skill" already exists/u);
+  expect(first.requests.length + second.requests.length).toBe(2);
+});
+
+test("evaluateSkill rejects an empty skill directory instead of scoring origin_skill", async () => {
+  const { root } = await projectWithSkill();
+  const client = new QueueModelClient([]);
+
+  await expect(evaluateSkill({ projectRoot: root, skillDir: "", agent: new ModelEvalAgent(client) })).rejects.toThrow(
+    /--skill must not be empty/u
+  );
+  expect(client.requests).toHaveLength(0);
+});
