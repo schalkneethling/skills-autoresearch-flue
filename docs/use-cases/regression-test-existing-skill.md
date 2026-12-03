@@ -35,9 +35,19 @@ pnpm run autoresearch -- smoke --project path/to/my-autoresearch-project
 
 This validates the project and imported score artifacts.
 
-## Step 2: Run A Candidate Pass
+## Step 2: Score The Skill Unchanged
 
-To evaluate an updated seed skill through the normal research loop:
+To check that a known skill still scores as expected, score it as it is:
+
+```bash
+varlock run -- pnpm run autoresearch -- evaluate --project path/to/my-autoresearch-project
+```
+
+No researcher runs, so the skill is not modified. Results land in `workspace/evaluations/<label>/`. Pass `--skill <dir>` to score a skill other than `origin_skill`, and `--label <name>` to keep several results side by side.
+
+## Step 3: Run A Candidate Pass
+
+Run this step only when you want the researcher to change the skill. To send an updated seed skill through the normal research loop:
 
 ```bash
 varlock run -- pnpm run autoresearch -- research --project path/to/my-autoresearch-project
@@ -47,9 +57,11 @@ If the imported baseline already reaches `target_score`, the harness stops befor
 
 Use `--force-research` only when you intentionally want a fresh candidate despite a passing baseline.
 
-## Step 3: Review The Difference
+## Step 4: Review The Difference
 
 Compare:
+
+- evaluation `summary.json` under `workspace/evaluations/<label>/`,
 
 - imported baseline `summary.json`,
 - latest iteration `summary.json`,

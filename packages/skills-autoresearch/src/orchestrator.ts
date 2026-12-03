@@ -29,7 +29,7 @@ export type RunEvent =
   | { type: "baseline-resumed"; scores: number; remaining: number }
   | {
       type: "eval-started";
-      phase: "baseline" | "iteration";
+      phase: "baseline" | "iteration" | "evaluation";
       iteration?: number;
       evalId: string;
       index: number;
@@ -37,7 +37,7 @@ export type RunEvent =
     }
   | {
       type: "eval-completed";
-      phase: "baseline" | "iteration";
+      phase: "baseline" | "iteration" | "evaluation";
       iteration?: number;
       evalId: string;
       index: number;
@@ -74,7 +74,9 @@ export type RunEvent =
   | { type: "max-iterations-reached"; completedIterations: number; maxIterations: number }
   | { type: "research-loop-ready"; completedIterations: number; maxIterations: number }
   | { type: "budget-reached"; budgetUsd: number; actualCostUsd: number; completedIterations: number }
-  | { type: "aggregated"; aggregate: AggregateReport };
+  | { type: "aggregated"; aggregate: AggregateReport }
+  | { type: "evaluation-started"; label: string; skillDir: string; evals: number }
+  | { type: "evaluation-scored"; label: string; evaluationDir: string; aggregate: AggregateReport };
 
 const BASELINE_SUMMARY_FILE = "summary.json";
 
@@ -951,7 +953,7 @@ async function assertExists(path: string, message: string): Promise<void> {
   }
 }
 
-async function persistEvalScore(dir: string, index: number, score: EvalScore): Promise<void> {
+export async function persistEvalScore(dir: string, index: number, score: EvalScore): Promise<void> {
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, `scores-${index}.json`), `${JSON.stringify(score, null, 2)}\n`, {
     flag: "wx"
@@ -971,7 +973,7 @@ async function persistGeneratedBaselineSummary(baselineDir: string, aggregate: A
   }
 }
 
-async function persistAggregate(path: string, aggregate: AggregateReport): Promise<void> {
+export async function persistAggregate(path: string, aggregate: AggregateReport): Promise<void> {
   await writeFile(path, `${JSON.stringify(aggregate, null, 2)}\n`, { flag: "wx" });
 }
 

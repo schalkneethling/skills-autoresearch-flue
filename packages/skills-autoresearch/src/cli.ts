@@ -218,6 +218,12 @@ export function writeEvents(events: RunEvent[], logger: Logger): void {
   }
 }
 
+function phaseLabel(event: { phase: "baseline" | "iteration" | "evaluation"; iteration?: number }): string {
+  if (event.phase === "baseline") return "Baseline";
+  if (event.phase === "evaluation") return "Evaluation";
+  return `Iteration ${event.iteration}`;
+}
+
 export function formatEvent(event: RunEvent): { level: LogLevel; message: string } {
   switch (event.type) {
     case "project-loaded":
@@ -247,16 +253,26 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
         message: `Resumed baseline: reused ${event.scores} score(s), ${event.remaining} remaining`
       };
     case "eval-started": {
-      const phase = event.phase === "baseline" ? "Baseline" : `Iteration ${event.iteration}`;
+      const phase = phaseLabel(event);
       return { level: "log", message: `${phase}: eval ${event.index}/${event.total} started (${event.evalId})` };
     }
     case "eval-completed": {
-      const phase = event.phase === "baseline" ? "Baseline" : `Iteration ${event.iteration}`;
+      const phase = phaseLabel(event);
       return {
         level: "log",
         message: `${phase}: eval ${event.index}/${event.total} complete (${event.evalId}) → ${event.outputDir}`
       };
     }
+    case "evaluation-started":
+      return {
+        level: "log",
+        message: `Evaluating skill "${event.label}" unchanged: ${event.evals} evals (${event.skillDir})`
+      };
+    case "evaluation-scored":
+      return {
+        level: "log",
+        message: `Evaluation "${event.label}" score: ${event.aggregate.overall.normalizedScore.toFixed(3)}`
+      };
     case "aggregated":
       return {
         level: "log",

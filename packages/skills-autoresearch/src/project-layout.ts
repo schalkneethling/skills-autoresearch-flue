@@ -24,6 +24,8 @@ export interface ProjectLayout {
   guidanceLedgerPath: string;
   costSummaryPath: string;
   determinizationDir: string;
+  evaluationsDir: string;
+  evaluationDir(label: string): string;
   iterationDir(iteration: number): string;
   iterationSkillDir(iteration: number): string;
   iterationOutputDir(iteration: number, evalId?: string): string;
@@ -43,6 +45,8 @@ export function projectLayout(root: string): ProjectLayout {
     guidanceLedgerPath: join(workspaceDir, "guidance-ledger.json"),
     costSummaryPath: join(workspaceDir, "cost-summary.json"),
     determinizationDir: join(workspaceDir, "determinization"),
+    evaluationsDir: join(workspaceDir, "evaluations"),
+    evaluationDir: (label) => join(workspaceDir, "evaluations", label),
     iterationDir: (iteration) => join(iterationsDir, String(iteration)),
     iterationSkillDir: (iteration) => join(iterationsDir, String(iteration), "skill"),
     iterationOutputDir: (iteration, evalId) =>

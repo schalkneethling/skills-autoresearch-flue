@@ -4,20 +4,23 @@ import { parseArgs } from "node:util";
 import { formatEvent } from "./cli.js";
 import { runDeterminizationReport } from "./determinization/run.js";
 import { FlueDeterminizationTransport } from "./determinization/transport.js";
-import { runFlueAutoresearch, type FlueWorkflowResult } from "./flue-harness.js";
+import { evaluateSkill } from "./evaluation.js";
+import { FlueEvalAgent, runFlueAutoresearch, type FlueWorkflowResult } from "./flue-harness.js";
 import { withFlueRoleRuntime } from "./flue-runtime.js";
 import { orchestrateBaseline, type OrchestratorResult, type RunEvent } from "./orchestrator.js";
 import { createRunLog } from "./run-log.js";
 import { normalizeRunOptions, parseBudgetUsd } from "./run-options.js";
 import { readPackageVersion } from "./package-resources.js";
 
-export type RunnerMode = "baseline" | "smoke" | "research" | "determinize";
+export type RunnerMode = "baseline" | "evaluate" | "smoke" | "research" | "determinize";
+
+type RunnerWorkflow = "autoresearch" | "evaluate" | "determinize";
 
 export type RunnerOptions = {
   verbose: boolean;
   writeRunLog: boolean;
   payload: Record<string, unknown>;
-  workflow?: "autoresearch" | "determinize";
+  workflow?: Exclude<RunnerWorkflow, "autoresearch">;
   help?: boolean;
   version?: boolean;
 };
@@ -30,6 +33,7 @@ function usage(): string {
   return [
     "Usage:",
     "  skills-autoresearch-flue baseline [options]",
+    "  skills-autoresearch-flue evaluate [options]",
     "  skills-autoresearch-flue smoke [options]",
     "  skills-autoresearch-flue research [options]",
     "  skills-autoresearch-flue determinize [options]",
@@ -37,6 +41,7 @@ function usage(): string {
     "",
     "Commands:",
     "  baseline     Generate workspace/baseline with model calls, then stop before research.",
+    "  evaluate     Score one skill unchanged into workspace/evaluations/<label>. No researcher runs.",
     "  smoke        Import and validate workspace/baseline without calling a model.",
     "  research     Import workspace/baseline, then run research iterations.",
     "  determinize  Write a read-only determinization report.",
@@ -45,7 +50,8 @@ function usage(): string {
     "  --project <dir>         Project root. Defaults to current directory.",
     "  --seed-skill <dir>      Override config.json origin_skill for this run.",
     "  --guidance-skill <dir>  Override config.json guidance_skill for this run.",
-    "  --skill <dir>           Explicit skill directory for determinize.",
+    "  --skill <dir>           Explicit skill directory for evaluate or determinize.",
+    "  --label <name>          Evaluation directory name. Defaults to the skill directory name.",
     "  --context-root <dir>    Optional external read-only context for determinize.",
     "  --catalog-root <dir>    Override the bundled deterministic-asset catalog root.",
     "  --output <dir>          Determinization artifact root.",
@@ -100,7 +106,9 @@ export async function runFlueCommand(
     const result =
       workflow === "determinize"
         ? await runDeterminizePayload(payload, runWithRuntime)
-        : await runAutoresearchPayload(payload, options.verbose, runLog, runWithRuntime);
+        : workflow === "evaluate"
+          ? await runEvaluatePayload(payload, options.verbose, runLog, runWithRuntime)
+          : await runAutoresearchPayload(payload, options.verbose, runLog, runWithRuntime);
     runLog?.append("run-result", result);
     if (options.verbose) {
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -148,6 +156,47 @@ async function runAutoresearchPayload(
   return runWithRuntime(async (dispatcher) => {
     const result = await runFlueAutoresearch({ dispatcher, ...runOptions, onEvent });
     return toFlueWorkflowResult(result, optionalString(payload, "runLogPath"));
+  });
+}
+
+type FlueEvaluationResult = {
+  label: string;
+  evaluationDir: string;
+  normalizedScore: number;
+  runLogPath?: string;
+  cost: FlueWorkflowResult["cost"];
+  events: string[];
+};
+
+async function runEvaluatePayload(
+  payload: Record<string, unknown>,
+  verbose: boolean,
+  runLog: ReturnType<typeof createRunLog> | undefined,
+  runWithRuntime: typeof withFlueRoleRuntime
+): Promise<FlueEvaluationResult> {
+  const projectRoot = resolve(optionalString(payload, "projectRoot") ?? process.cwd());
+  const skillDir = optionalString(payload, "skillDir");
+  const label = optionalString(payload, "label");
+  const budgetUsd = normalizeRunOptions({ budgetUsd: optionalNumber(payload, "budgetUsd") }).budgetUsd;
+  const runLogPath = optionalString(payload, "runLogPath");
+  return runWithRuntime(async (dispatcher) => {
+    const result = await evaluateSkill({
+      projectRoot,
+      // Forward empty strings so evaluateSkill rejects them instead of scoring a default.
+      ...(skillDir !== undefined && { skillDir }),
+      ...(label !== undefined && { label }),
+      ...(budgetUsd !== undefined && { budgetUsd }),
+      agent: new FlueEvalAgent(dispatcher),
+      onEvent: (event) => writeRunEvent(event, verbose, runLog)
+    });
+    return {
+      label: result.label,
+      evaluationDir: result.evaluationDir,
+      normalizedScore: result.aggregate.overall.normalizedScore,
+      ...(runLogPath && { runLogPath }),
+      cost: result.cost,
+      events: result.events.map((event) => event.type)
+    };
   });
 }
 
@@ -239,6 +288,7 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
       "with-cleanup": { type: "boolean" },
       "force-research": { type: "boolean" },
       "budget-usd": { type: "string" },
+      label: { type: "string" },
       version: { type: "boolean" },
       help: { type: "boolean", short: "h" }
     },
@@ -279,7 +329,8 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
     values.resume,
     values["with-cleanup"],
     values["force-research"],
-    values["budget-usd"]
+    values["budget-usd"],
+    values.label
   ].some((value) => value !== undefined);
 
   if (values.payload !== undefined) {
@@ -294,10 +345,34 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
   }
 
   if (positionals.length !== 1 || !isRunnerMode(positionals[0])) {
-    throw new Error("Choose a config-driven command: baseline, smoke, research, or determinize. Use --help for usage.");
+    throw new Error(
+      "Choose a config-driven command: baseline, evaluate, smoke, research, or determinize. Use --help for usage."
+    );
   }
 
   const mode = positionals[0];
+  if (mode !== "evaluate" && values.label !== undefined) {
+    throw new Error("--label applies only to evaluate.");
+  }
+  if (mode === "evaluate") {
+    if (
+      [
+        values["seed-skill"],
+        values["guidance-skill"],
+        values.resume,
+        values["with-cleanup"],
+        values["force-research"]
+      ].some((value) => value !== undefined && value !== false)
+    ) {
+      throw new Error(
+        "Evaluate does not accept research-only seed, guidance, resume, cleanup, or force options. " +
+          "Pass the skill to score with --skill."
+      );
+    }
+    if ([values["context-root"], values["catalog-root"], values.output].some((value) => value !== undefined)) {
+      throw new Error("Evaluate does not accept determinize-only context, catalog, or output options.");
+    }
+  }
   if (mode === "baseline") {
     if (
       [values["seed-skill"], values["guidance-skill"], values["with-cleanup"], values["force-research"]].some(
@@ -333,7 +408,7 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
   return {
     verbose: values.verbose ?? false,
     writeRunLog: !(values["no-run-log"] ?? false),
-    ...(mode === "determinize" ? { workflow: "determinize" as const } : {}),
+    ...(mode === "determinize" || mode === "evaluate" ? { workflow: mode } : {}),
     payload: buildConfigDrivenPayload(mode, {
       projectRoot: values.project,
       seedSkillDir: values["seed-skill"],
@@ -343,6 +418,7 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
       catalogRoot: values["catalog-root"],
       outputRoot: values.output,
       sessionId: values.session,
+      label: values.label,
       resume: values.resume,
       withCleanup: values["with-cleanup"],
       forceResearch: values["force-research"],
@@ -362,6 +438,7 @@ export function buildConfigDrivenPayload(
     catalogRoot?: string;
     outputRoot?: string;
     sessionId?: string;
+    label?: string;
     resume?: boolean;
     withCleanup?: boolean;
     forceResearch?: boolean;
@@ -371,11 +448,14 @@ export function buildConfigDrivenPayload(
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
   return {
     projectRoot,
-    ...(mode === "determinize" ? {} : { withBaseline: mode !== "baseline", runResearch: mode === "research" }),
+    ...(mode === "determinize" || mode === "evaluate"
+      ? {}
+      : { withBaseline: mode !== "baseline", runResearch: mode === "research" }),
     sessionId: options.sessionId ?? `${basename(projectRoot)}-${mode}`,
     ...(options.seedSkillDir ? { seedSkillDir: options.seedSkillDir } : {}),
     ...(options.guidanceSkillDir ? { guidanceSkillDir: options.guidanceSkillDir } : {}),
-    ...(options.skillDir ? { skillDir: options.skillDir } : {}),
+    ...(options.skillDir !== undefined ? { skillDir: options.skillDir } : {}),
+    ...(options.label !== undefined ? { label: options.label } : {}),
     ...(options.contextRoot ? { contextRoot: options.contextRoot } : {}),
     ...(options.catalogRoot ? { catalogRoot: options.catalogRoot } : {}),
     ...(options.outputRoot ? { outputRoot: options.outputRoot } : {}),
@@ -387,7 +467,9 @@ export function buildConfigDrivenPayload(
 }
 
 function isRunnerMode(value: string): value is RunnerMode {
-  return value === "baseline" || value === "smoke" || value === "research" || value === "determinize";
+  return (
+    value === "baseline" || value === "evaluate" || value === "smoke" || value === "research" || value === "determinize"
+  );
 }
 
 function parsePayload(value: string): Record<string, unknown> {
@@ -398,7 +480,7 @@ function parsePayload(value: string): Record<string, unknown> {
   return payload as Record<string, unknown>;
 }
 
-export function formatFlueModelCallPreview(workflow: "autoresearch" | "determinize"): string | undefined {
+export function formatFlueModelCallPreview(workflow: RunnerWorkflow): string | undefined {
   return workflow === "determinize" ? "Determinizer model call preview: 1 planned call(s)." : undefined;
 }
 
@@ -411,6 +493,14 @@ type QuietDeterminizationResult = {
 
 type QuietAutoresearchResult = Partial<FlueWorkflowResult>;
 
+type QuietEvaluationResult = Partial<FlueEvaluationResult> & { evaluationDir: string };
+
+function isQuietEvaluationResult(
+  result: QuietAutoresearchResult | QuietDeterminizationResult | QuietEvaluationResult
+): result is QuietEvaluationResult {
+  return "evaluationDir" in result;
+}
+
 function isQuietDeterminizationResult(
   result: QuietAutoresearchResult | QuietDeterminizationResult
 ): result is QuietDeterminizationResult {
@@ -421,7 +511,17 @@ export function formatQuietResult(output: string): string | undefined {
   const jsonStart = output.indexOf("{");
   if (jsonStart === -1) return undefined;
   try {
-    const result = JSON.parse(output.slice(jsonStart)) as QuietAutoresearchResult | QuietDeterminizationResult;
+    const result = JSON.parse(output.slice(jsonStart)) as
+      QuietAutoresearchResult | QuietDeterminizationResult | QuietEvaluationResult;
+    if (isQuietEvaluationResult(result)) {
+      const observedCost = result.cost?.actual?.costUsd;
+      return (
+        `Evaluation complete: score ${result.normalizedScore?.toFixed(3) ?? "unknown"}; ` +
+        `model calls ${result.cost?.actual?.totalCalls ?? "unknown"}` +
+        (observedCost === undefined ? "" : `; observed cost $${observedCost.toFixed(4)}`) +
+        `; results ${result.evaluationDir}`
+      );
+    }
     if (isQuietDeterminizationResult(result)) {
       const determinizationCost = result.cost;
       return (
