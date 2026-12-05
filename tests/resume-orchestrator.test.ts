@@ -1,4 +1,5 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copySkillSnapshot } from "../packages/skills-autoresearch/src/skill-snapshot.js";
 import { join } from "node:path";
 import {
   ModelClient,
@@ -6,11 +7,7 @@ import {
   ModelEvalAgent,
   ModelRequest
 } from "../packages/skills-autoresearch/src/model-agent.js";
-import {
-  copySkillSnapshot,
-  orchestrateBaseline,
-  SkillResearcher
-} from "../packages/skills-autoresearch/src/orchestrator.js";
+import { orchestrateBaseline, SkillResearcher } from "../packages/skills-autoresearch/src/orchestrator.js";
 import { createResearchSnapshotManifest } from "../packages/skills-autoresearch/src/resume.js";
 import { EvalAgent } from "../packages/skills-autoresearch/src/runner.js";
 import { score, syntheticConfig, syntheticEvals, tempProject, writeFixture } from "./helpers.js";

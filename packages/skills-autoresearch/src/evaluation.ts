@@ -3,11 +3,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
 import { createModelCallPreview, ModelRunCostSummary, ModelRunCostTracker } from "./cost.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
-import { copySkillSnapshot, persistAggregate, persistEvalScore, RunEvent } from "./orchestrator.js";
+import { persistAggregate, persistEvalScore, RunEvent } from "./orchestrator.js";
 import { loadProject, ProjectInputs } from "./project.js";
 import { projectLayout } from "./project-layout.js";
 import { EvalAgent, runEval, runWithConcurrency } from "./runner.js";
 import { EvalScore } from "./schemas.js";
+import { assertNoSymlinksInSkill, copySkillSnapshot } from "./skill-snapshot.js";
 
 export interface EvaluateSkillOptions {
   projectRoot: string;
@@ -49,6 +50,8 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
   validateConfiguredFlueRoles(project.config, await loadAvailableFlueRoles(project.root));
 
   const skillDir = await resolveSkillDir(project, options.skillDir);
+  // Checked here as well as in copySkillSnapshot, so a rejected skill does not leave a claimed label directory behind.
+  await assertNoSymlinksInSkill(skillDir);
   const label = validateLabel(options.label ?? basename(skillDir));
   const evaluationDir = projectLayout(project.root).evaluationDir(label);
   await assertNewEvaluation(evaluationDir, label);

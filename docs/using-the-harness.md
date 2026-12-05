@@ -273,6 +273,14 @@ varlock run -- pnpm run autoresearch -- research \
 
 Current alpha behavior improves one seed skill per run. For multi-skill projects, run the harness once per target skill.
 
+### Skill directories and symbolic links
+
+A skill that the harness snapshots must not contain symbolic links. `evaluate` and `research` stop with `Skill directory must not contain a symlink: <path>` when the skill they copy contains one. `evaluate` stops before any model call. `research` stops after the baseline and before the researcher runs.
+
+The harness refuses a link instead of copying it because a snapshot is the record of what was scored. A copied link still points at its target, so editing the target later would change that record. Copying the target's contents instead could pull files from outside the skill directory into the producer prompt.
+
+The skill directory itself may be a symbolic link. The harness resolves it and snapshots the real files. To fix a rejected skill, replace each link inside it with a copy of the file or directory it points to.
+
 ## Seed-As-Reference Research
 
 Use this workflow when you want to test whether the producer needs any skill guidance at all, then let the researcher selectively pull from an existing seed skill only if the baseline falls short.
@@ -529,7 +537,7 @@ varlock run -- pnpm run autoresearch -- evaluate --project path/to/my-autoresear
 
 Use it to answer questions the research loop cannot: how the seed skill scores before any research, whether a hand-edited skill still holds up, or how a candidate from an earlier run scores again.
 
-- `--skill <dir>` chooses the skill. It defaults to `origin_skill` from `config.json`.
+- `--skill <dir>` chooses the skill. It defaults to `origin_skill` from `config.json`. The skill must not contain symbolic links, as described under [Skill directories and symbolic links](#skill-directories-and-symbolic-links).
 - `--label <name>` names the result directory. It defaults to the skill directory's name. Each label can be used once, so pass a new label to score the same skill again, for example `--label seed-run-2`.
 - `--budget-usd <amount>` caps observed spend.
 
