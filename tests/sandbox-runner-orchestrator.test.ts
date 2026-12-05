@@ -1,13 +1,10 @@
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { copySkillSnapshot } from "../packages/skills-autoresearch/src/skill-snapshot.js";
 import { join } from "node:path";
 import { createEvalSandbox } from "../packages/skills-autoresearch/src/sandbox.js";
 import { resolveContainedPath } from "../packages/skills-autoresearch/src/contained-path.js";
 import { runEval, runWithConcurrency, EvalAgent } from "../packages/skills-autoresearch/src/runner.js";
-import {
-  copySkillSnapshot,
-  orchestrateBaseline,
-  SkillResearcher
-} from "../packages/skills-autoresearch/src/orchestrator.js";
+import { orchestrateBaseline, SkillResearcher } from "../packages/skills-autoresearch/src/orchestrator.js";
 import {
   score,
   securityConfig,
