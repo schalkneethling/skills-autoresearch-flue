@@ -915,7 +915,7 @@ async function resolveSeedSkillDir(project: ProjectInputs, seedSkillDir?: string
     throw new Error("No seed skill directory was provided. Set origin_skill in config.json or pass seedSkillDir.");
   }
   const resolved = seedSkillDir ? resolve(seedSkillDir) : resolveProjectConfigPath(project, configured);
-  await assertExists(resolved, `Seed skill directory was not found: ${resolved}`);
+  await assertDirectory(resolved, "Seed skill directory");
   return resolved;
 }
 
@@ -928,7 +928,7 @@ async function resolveGuidanceSkillDir(
   if (!resolved) {
     return undefined;
   }
-  await assertExists(resolved, `Guidance skill directory was not found: ${resolved}`);
+  await assertDirectory(resolved, "Guidance skill directory");
   return resolved;
 }
 
@@ -968,6 +968,22 @@ async function prepareInitialResearchSkillDir(project: ProjectInputs, seedSkillD
 
 function resolveProjectConfigPath(project: ProjectInputs, path: string): string {
   return isAbsolute(path) ? path : resolve(project.root, path);
+}
+
+/**
+ * `stat` follows links, so a link to a directory passes. A regular file fails
+ * here instead of later, when the harness tries to list it as a directory.
+ */
+async function assertDirectory(path: string, name: string): Promise<void> {
+  let metadata;
+  try {
+    metadata = await stat(path);
+  } catch (error) {
+    throw new Error(`${name} was not found: ${path}`, { cause: error });
+  }
+  if (!metadata.isDirectory()) {
+    throw new Error(`${name} is not a directory: ${path}`);
+  }
 }
 
 async function assertExists(path: string, message: string): Promise<void> {

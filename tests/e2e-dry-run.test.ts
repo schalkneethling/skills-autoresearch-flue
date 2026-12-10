@@ -323,3 +323,28 @@ test("a baseline-only run does not need a seed skill", async () => {
 
   expect(result.aggregate.overall.normalizedScore).toBe(0.4);
 });
+
+test("research rejects a seed or guidance path that is a file before any model call", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, target_score: 0.8, max_iterations: 1 }, syntheticEvals);
+  const seedSkillDir = join(root, "seed-skill");
+  await mkdir(seedSkillDir, { recursive: true });
+  await writeFile(join(seedSkillDir, "SKILL.md"), "# Release Summary\n");
+  const file = join(root, "SKILL.md");
+  await writeFile(file, "# A file, not a skill directory\n");
+  const client = new QueueModelClient([]);
+  const run = (skills: { seedSkillDir: string; guidanceSkillDir?: string }) =>
+    orchestrateBaseline({
+      projectRoot: root,
+      agent: new ModelEvalAgent(client),
+      researcher: new ModelSkillResearcher(client),
+      runResearch: true,
+      ...skills
+    });
+
+  await expect(run({ seedSkillDir: file })).rejects.toThrow(/Seed skill directory is not a directory/u);
+  await expect(run({ seedSkillDir, guidanceSkillDir: file })).rejects.toThrow(
+    /Guidance skill directory is not a directory/u
+  );
+  expect(client.requests).toHaveLength(0);
+});
