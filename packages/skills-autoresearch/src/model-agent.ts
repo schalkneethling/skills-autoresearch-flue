@@ -5,7 +5,7 @@ import { basename, dirname, extname, join, relative } from "node:path";
 import { ModelCallRole, ModelUsage } from "./cost.js";
 import { SkillResearcher, SkillResearchRequest } from "./orchestrator.js";
 import { persistResearchArtifact, persistTranscript, withArtifactStage } from "./artifact-lifecycle.js";
-import { projectLayout } from "./project-layout.js";
+import { GENERATED_SKILL_FILES, projectLayout } from "./project-layout.js";
 import { DEFAULT_MODEL } from "./model.js";
 import { resolveContainedPath as resolveContained } from "./contained-path.js";
 import { extractScoreJson, validateEvalScore } from "./score.js";
@@ -329,7 +329,8 @@ async function createPhaseWorkspace(
       await cp(mount.source, join(workspaceDir, target.slice(1)), {
         recursive: true,
         force: false,
-        errorOnExist: true
+        errorOnExist: true,
+        ...(target === "/skill" && { filter: (source: string) => !isGeneratedSkillFile(mount.source, source) })
       });
     }
 
@@ -744,6 +745,16 @@ async function listTextFiles(root: string): Promise<string[]> {
     })
   );
   return nested.flat().sort();
+}
+
+/**
+ * The harness writes these files into the root of a candidate skill: the
+ * researcher's notes on score gaps (`RESEARCH.md`) and its transcripts. They
+ * record how the skill was graded, so a producer that reads them is steered by
+ * the grading and not by the skill. They stay out of the producer workspace.
+ */
+function isGeneratedSkillFile(skillRoot: string, path: string): boolean {
+  return (GENERATED_SKILL_FILES as readonly string[]).includes(relative(skillRoot, path));
 }
 
 function isHiddenGeneratedFile(fileName: string): boolean {

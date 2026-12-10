@@ -76,6 +76,43 @@ test("buildProduceModelRequest includes eval, mounted files, and target skill co
   expect(request.prompt).toContain("Do not score your own work");
 });
 
+test("the producer receives skill files only, not the researcher's notes or transcripts", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const skillDir = join(root, "skill");
+  await mkdir(join(skillDir, "references"), { recursive: true });
+  await writeFile(join(skillDir, "SKILL.md"), "# Release skill\n");
+  await writeFile(join(skillDir, "RESEARCH.md"), "RESEARCH_NOTES_MARKER the clarity dimension lost points\n");
+  await writeFile(join(skillDir, ".autoresearch-flue-transcript.json"), '{"marker":"TRANSCRIPT_MARKER"}\n');
+  await writeFile(join(skillDir, "references", "RESEARCH.md"), "NESTED_SKILL_FILE_MARKER\n");
+
+  const evalCase = syntheticEvals.evals[0];
+  const request = await buildProduceModelRequest({
+    evalCase,
+    track: trackForEval(syntheticConfig, evalCase.eval_type),
+    role: "task-producer",
+    targetSkill: "release-summary",
+    model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+    sandbox: createEvalSandbox({
+      evalId: evalCase.id,
+      inputDir: join(root, "input"),
+      referenceDir: join(root, "reference"),
+      evalsDir: join(root, "evals"),
+      outputDir: join(root, "out"),
+      skillDir
+    })
+  });
+
+  expect(request.prompt).toContain("# Release skill");
+  expect(request.prompt).toContain("NESTED_SKILL_FILE_MARKER");
+  expect(request.prompt).not.toContain("RESEARCH_NOTES_MARKER");
+  expect(request.prompt).not.toContain("TRANSCRIPT_MARKER");
+  await expect(stat(join(request.workspaceDir!, "skill", "RESEARCH.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(request.workspaceDir!, "skill", ".autoresearch-flue-transcript.json"))).rejects.toMatchObject({
+    code: "ENOENT"
+  });
+});
+
 test("the producer prompt withholds grading criteria that the judge prompt keeps", async () => {
   const root = await tempProject();
   const evalCase = {

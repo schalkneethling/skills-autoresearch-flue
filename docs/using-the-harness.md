@@ -362,7 +362,7 @@ The producer sees:
 - the eval task: only the `id`, `eval_type`, `title`, and `input` fields of the eval case
 - input files
 - reference files
-- candidate skill files
+- candidate skill files, without the harness-generated `RESEARCH.md` and research transcripts in the skill root
 
 The judge sees:
 
@@ -390,7 +390,7 @@ The researcher does not have to put every improvement in `SKILL.md`. Each change
 
 This placement makes the candidate ready for skill-native progressive disclosure when it is adopted by an agent that can load or execute bundled resources on demand. Avoid duplicating the same material in `SKILL.md` and a bundled resource, and make every resource discoverable from `SKILL.md` with a short instruction explaining when to use it.
 
-The current alpha eval path still serializes all text candidate-skill files into the producer prompt so direct model clients and Flue agents see the same deterministic context. Resource placement therefore improves candidate organization and portability today, but it does not yet reduce producer prompt size or execute candidate scripts. Script execution and lazy resource loading are separate future runtime capabilities.
+The current alpha eval path still serializes all text candidate-skill files into the producer prompt so direct model clients and Flue agents see the same deterministic context. The one exception is what the harness itself writes into the skill root: `RESEARCH.md` and the research transcripts describe score gaps, so they are left out of the producer workspace. A skill that ships its own root-level `RESEARCH.md` should rename it, because the producer will not see it. Resource placement therefore improves candidate organization and portability today, but it does not yet reduce producer prompt size or execute candidate scripts. Script execution and lazy resource loading are separate future runtime capabilities.
 
 Changed JavaScript, TypeScript, shell, and Python files under `scripts/` receive a focused syntax check after the researcher patch is applied. `RESEARCH.md` records the validator and whether validation passed or failed. Validator executables are fixed by the harness, and candidate paths are passed as literal arguments without a shell. For another script type, or when a validator executable is unavailable, it records an explicit skipped result. These checks validate syntax, not full behavior; producer evals remain responsible for demonstrating that the candidate works.
 
