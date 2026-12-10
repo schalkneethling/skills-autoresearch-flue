@@ -707,12 +707,32 @@ Resume walks the run in order and validates artifacts before trusting them:
 - A valid judge transcript without its positional score file is used to rebuild that score without another model call.
 - When all iteration scores exist but `summary.json` is missing, the summary is rebuilt.
 - A malformed, mismatched, stale, or ambiguous artifact stops recovery with an error instead of being silently overwritten.
+- A run input that changed since the run started stops recovery before any model call. See [Run manifest](#run-manifest).
 
 Incomplete candidate research and producer output directories that are safe to retry are moved under `workspace/resume-backups/` before that phase runs again, preserving the interrupted artifacts for audit.
 
 `research --resume` keeps the strict imported-baseline behavior, then recovers research iterations. `baseline --resume` recovers an interrupted initial baseline.
 
-Resume assumes that `config.json`, eval cases, input, reference material, models, and seed skill have not changed since the interrupted run. There is not yet a run manifest that fingerprints those inputs. Start a fresh run after changing them.
+### Run manifest
+
+Artifacts made from different inputs cannot be combined into one result, so each run records what it started with. Before its first model call, a run writes a manifest of SHA-256 fingerprints:
+
+| Run        | Manifest                                 | Fingerprinted inputs                                                                                                                                                                           |
+| ---------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseline` | `workspace/baseline/run-manifest.json`   | `config.json` (which holds the models and the verifier), every file under `evals/`, `input/`, `reference/`, `roles/` and `.flue/roles/`, the harness version, and the harness prompt templates |
+| `research` | `workspace/iterations/run-manifest.json` | the same, plus every file in the seed skill, every file in a separate guidance skill, and the baseline score files                                                                             |
+
+`--resume` recomputes the fingerprints and refuses to continue when any differ. The error names each changed, added and removed input:
+
+```text
+Cannot resume: the inputs of this research run changed since it started (workspace/iterations/run-manifest.json).
+Changed: config.json, seed-skill/SKILL.md
+Restore them, or discard the existing iterations and start again with --with-cleanup.
+```
+
+A fresh `research` run without `--with-cleanup` is refused the same way when `workspace/iterations/` still holds the manifest of an earlier run with different inputs. `--with-cleanup` removes that manifest with the iterations.
+
+Two limits. A run interrupted by a harness version that did not write manifests has none: resume then records the current inputs, warns that the earlier ones cannot be checked, and continues. And `evaluate` writes no manifest, because it cannot be resumed and already snapshots the skill it scored.
 
 The cost summary and actual call counts written by a resumed invocation describe that invocation, while the call preview remains the configured maximum. Consult earlier transcripts and provider records for costs from previous failed attempts.
 

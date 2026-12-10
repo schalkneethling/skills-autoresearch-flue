@@ -241,6 +241,18 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
           `By role: ${formatCallCounts(event.summary.planned.calls)}` +
           (event.summary.budgetUsd === undefined ? "" : `. Budget: $${event.summary.budgetUsd.toFixed(2)}`)
       };
+    case "run-manifest-checked":
+      return event.status === "recorded-without-verification"
+        ? {
+            level: "warn",
+            message:
+              `Resumed ${event.kind} run had no input manifest, so its earlier inputs cannot be checked. ` +
+              `Recorded the current inputs: ${event.path}`
+          }
+        : {
+            level: "debug",
+            message: `${event.status === "verified" ? "Verified" : "Recorded"} ${event.kind} run inputs: ${event.path}`
+          };
     case "baseline-imported":
       return { level: "log", message: `Imported baseline: ${event.scores} scores` };
     case "baseline-started":

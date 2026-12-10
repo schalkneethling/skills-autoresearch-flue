@@ -74,6 +74,8 @@ This is important. Avoid collapsing producer and judge back into a single self-s
 The current artifact layout for an iteration is:
 
 ```text
+workspace/iterations/
+  run-manifest.json             fingerprints of the research run's inputs
 workspace/iterations/<n>/
   skill/
     SKILL.md

@@ -13,6 +13,8 @@ export const RESEARCH_TRANSCRIPTS = [
 ] as const;
 export const PRODUCER_TRANSCRIPTS = ["producer-flue-transcript.json", "producer-transcript.json"] as const;
 export const JUDGE_TRANSCRIPTS = ["judge-flue-transcript.json", "judge-transcript.json"] as const;
+/** Fingerprints of a run's inputs, written into the directory whose artifacts depend on them. */
+export const RUN_MANIFEST_FILE = "run-manifest.json";
 /** The verifier's verdict for one eval, written beside that eval's producer output. */
 export const VERIFIER_RESULT_FILE = "verifier-result.json";
 export const GENERATED_SKILL_FILES = ["RESEARCH.md", ...RESEARCH_TRANSCRIPTS] as const;
@@ -25,6 +27,8 @@ export interface ProjectLayout {
   resumeBackupsDir: string;
   guidanceLedgerPath: string;
   costSummaryPath: string;
+  baselineManifestPath: string;
+  researchManifestPath: string;
   determinizationDir: string;
   evaluationsDir: string;
   evaluationDir(label: string): string;
@@ -46,6 +50,9 @@ export function projectLayout(root: string): ProjectLayout {
     resumeBackupsDir: join(workspaceDir, "resume-backups"),
     guidanceLedgerPath: join(workspaceDir, "guidance-ledger.json"),
     costSummaryPath: join(workspaceDir, "cost-summary.json"),
+    baselineManifestPath: join(workspaceDir, "baseline", RUN_MANIFEST_FILE),
+    // Inside iterations/, so --with-cleanup removes it together with the artifacts it describes.
+    researchManifestPath: join(iterationsDir, RUN_MANIFEST_FILE),
     determinizationDir: join(workspaceDir, "determinization"),
     evaluationsDir: join(workspaceDir, "evaluations"),
     evaluationDir: (label) => join(workspaceDir, "evaluations", label),

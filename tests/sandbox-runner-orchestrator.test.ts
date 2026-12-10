@@ -222,7 +222,8 @@ test("orchestrator accepts valid configured Flue roles", async () => {
   const result = await orchestrateBaseline({ projectRoot: root, agent });
 
   expect(agentRuns).toBe(1);
-  expect(result.events[2]).toMatchObject({ type: "baseline-started" });
+  expect(result.events[2]).toMatchObject({ type: "run-manifest-checked", kind: "baseline", status: "written" });
+  expect(result.events[3]).toMatchObject({ type: "baseline-started" });
 });
 
 test("orchestrator generates initial baseline by default without counting it as an iteration", async () => {
@@ -234,7 +235,7 @@ test("orchestrator generates initial baseline by default without counting it as 
     }
   };
   const generated = await orchestrateBaseline({ projectRoot: generateRoot, agent });
-  expect(generated.events[2]).toMatchObject({
+  expect(generated.events[3]).toMatchObject({
     type: "baseline-started",
     countsTowardIterations: false
   });

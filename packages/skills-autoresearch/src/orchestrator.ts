@@ -8,6 +8,7 @@ import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-role
 import { loadProject, ProjectInputs, trackForEval } from "./project.js";
 import { assertNoSymlinksInSkill } from "./skill-snapshot.js";
 import { GENERATED_RESEARCH_ARTIFACTS, projectLayout } from "./project-layout.js";
+import { ensureRunManifest, RunManifestKind, RunManifestSources, RunManifestStatus } from "./run-manifest.js";
 import { normalizeRunOptions, RunOptions } from "./run-options.js";
 import {
   findUnexpectedScoreFiles,
@@ -25,6 +26,7 @@ export type RunEvent =
   | { type: "project-loaded"; root: string }
   | { type: "cleanup-completed"; removed: string[] }
   | { type: "cost-preview"; summary: ModelRunCostSummary }
+  | { type: "run-manifest-checked"; kind: RunManifestKind; status: RunManifestStatus; path: string }
   | { type: "baseline-imported"; scores: number; missing: string[] }
   | { type: "baseline-started"; evals: number; countsTowardIterations: false }
   | { type: "baseline-generated"; scores: number }
@@ -291,6 +293,12 @@ async function generateInitialBaseline(
     project.evals.evals.map((evalCase) => evalCase.id)
   );
 
+  // No baseline artifacts exist at this point, so a manifest left by a run that never got further is replaced.
+  await checkRunManifest(layoutManifestPath(project, "baseline"), { kind: "baseline", project }, emit, {
+    resume: false,
+    replaceExisting: true
+  });
+
   emit({
     type: "baseline-started",
     evals: project.evals.evals.length,
@@ -368,6 +376,9 @@ async function resumeInitialBaseline(
   costTracker: ModelRunCostTracker
 ): Promise<EvalScore[]> {
   const baselineDir = projectLayout(project.root).baselineDir;
+  await checkRunManifest(layoutManifestPath(project, "baseline"), { kind: "baseline", project }, emit, {
+    resume: true
+  });
   await assertNoUnexpectedScores(baselineDir, project.evals.evals.length);
   const existing = await inspectConfiguredScores(project, baselineDir, baselineDir);
   const remaining = existing.filter((score) => score === undefined).length;
@@ -451,6 +462,12 @@ async function runResearchIterations(
   const guidanceSkillDir = await resolveGuidanceSkillDir(project, options.guidanceSkillDir, seedSkillDir);
   const layout = projectLayout(project.root);
   const guidanceLedgerPath = guidanceSkillDir ? layout.guidanceLedgerPath : undefined;
+  await checkRunManifest(
+    layoutManifestPath(project, "research"),
+    { kind: "research", project, seedSkillDir, guidanceSkillDir },
+    emit,
+    { resume: options.resume ?? false }
+  );
   const iterations: IterationResult[] = [];
   let previousSkillDir = resolveInitialResearchSkillDir(project, seedSkillDir);
   let previousScores = baselineScores;
@@ -602,6 +619,22 @@ async function runResearchIterations(
   }
 
   return { iterations, bestIteration };
+}
+
+function layoutManifestPath(project: ProjectInputs, kind: RunManifestKind): string {
+  const layout = projectLayout(project.root);
+  return kind === "baseline" ? layout.baselineManifestPath : layout.researchManifestPath;
+}
+
+/** Records or verifies the fingerprints of a run's inputs before that run makes any model call. */
+async function checkRunManifest(
+  path: string,
+  sources: RunManifestSources,
+  emit: (event: RunEvent) => void,
+  options: { resume: boolean; replaceExisting?: boolean }
+): Promise<void> {
+  const status = await ensureRunManifest(path, sources, options);
+  emit({ type: "run-manifest-checked", kind: sources.kind, status, path });
 }
 
 async function improveSkill(researcher: SkillResearcher, request: SkillResearchRequest): Promise<void> {
