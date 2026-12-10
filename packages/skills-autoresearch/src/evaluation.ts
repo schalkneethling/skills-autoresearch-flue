@@ -117,10 +117,14 @@ async function resolveSkillDir(project: ProjectInputs, skillDir: string | undefi
     throw new Error("No skill directory was provided. Pass --skill or set origin_skill in config.json.");
   }
   const resolved = skillDir ? resolve(skillDir) : resolve(project.root, configured);
+  let metadata;
   try {
-    await stat(resolved);
+    metadata = await stat(resolved);
   } catch (error) {
     throw new Error(`Skill directory was not found: ${resolved}`, { cause: error });
+  }
+  if (!metadata.isDirectory()) {
+    throw new Error(`Skill directory is not a directory: ${resolved}`);
   }
   return resolved;
 }

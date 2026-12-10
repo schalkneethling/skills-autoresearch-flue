@@ -136,6 +136,8 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   const project = await loadProject(runOptions.projectRoot);
   emit({ type: "project-loaded", root: project.root });
   validateConfiguredFlueRoles(project.config, await loadAvailableFlueRoles(project.root));
+  // Resolved before the baseline so an unusable seed stops the run before any model call.
+  const researchSkills = runOptions.runResearch ? await resolveResearchSkills(project, options) : undefined;
   const costTracker = new ModelRunCostTracker(
     createModelCallPreview(project, {
       withBaseline: runOptions.withBaseline,
@@ -188,7 +190,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
     maxIterations: project.config.max_iterations
   });
 
-  if (!runOptions.runResearch) {
+  if (!researchSkills) {
     return finishRun(project, emit, events, costTracker, {
       project,
       baselineScores,
@@ -203,6 +205,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
     baselineScores,
     aggregate,
     { ...options, ...runOptions },
+    researchSkills,
     emit,
     costTracker
   );
@@ -433,16 +436,11 @@ async function runResearchIterations(
   baselineScores: EvalScore[],
   baselineAggregate: AggregateReport,
   options: OrchestrateOptions,
+  { seedSkillDir, guidanceSkillDir }: ResearchSkills,
   emit: (event: RunEvent) => void,
   costTracker: ModelRunCostTracker
 ): Promise<{ iterations: IterationResult[]; bestIteration?: IterationResult }> {
   const agent = options.agent;
-  const seedSkillDir = await resolveSeedSkillDir(project, options.seedSkillDir);
-  if ((project.config.research_start ?? "seed") !== "empty") {
-    // The seed becomes the first candidate snapshot. Refuse it here, before the researcher is paid for.
-    await assertNoSymlinksInSkill(seedSkillDir);
-  }
-  const guidanceSkillDir = await resolveGuidanceSkillDir(project, options.guidanceSkillDir, seedSkillDir);
   const layout = projectLayout(project.root);
   const guidanceLedgerPath = guidanceSkillDir ? layout.guidanceLedgerPath : undefined;
   const iterations: IterationResult[] = [];
@@ -889,13 +887,35 @@ function findScoreRegressions(baselineScores: EvalScore[], candidateScores: Eval
     .filter((regression): regression is ScoreRegression => Boolean(regression));
 }
 
+interface ResearchSkills {
+  seedSkillDir: string;
+  guidanceSkillDir: string | undefined;
+}
+
+/**
+ * Finds and checks the skills a research run starts from. The seed is checked
+ * for symbolic links only when it becomes the first candidate snapshot: with
+ * `research_start: "empty"` the first candidate starts from an empty directory.
+ */
+async function resolveResearchSkills(
+  project: ProjectInputs,
+  options: Pick<OrchestrateOptions, "seedSkillDir" | "guidanceSkillDir">
+): Promise<ResearchSkills> {
+  const seedSkillDir = await resolveSeedSkillDir(project, options.seedSkillDir);
+  if ((project.config.research_start ?? "seed") !== "empty") {
+    await assertNoSymlinksInSkill(seedSkillDir);
+  }
+  const guidanceSkillDir = await resolveGuidanceSkillDir(project, options.guidanceSkillDir, seedSkillDir);
+  return { seedSkillDir, guidanceSkillDir };
+}
+
 async function resolveSeedSkillDir(project: ProjectInputs, seedSkillDir?: string): Promise<string> {
   const configured = seedSkillDir ?? project.config.origin_skill;
   if (!configured) {
     throw new Error("No seed skill directory was provided. Set origin_skill in config.json or pass seedSkillDir.");
   }
   const resolved = seedSkillDir ? resolve(seedSkillDir) : resolveProjectConfigPath(project, configured);
-  await assertExists(resolved, `Seed skill directory was not found: ${resolved}`);
+  await assertDirectory(resolved, "Seed skill directory");
   return resolved;
 }
 
@@ -908,7 +928,7 @@ async function resolveGuidanceSkillDir(
   if (!resolved) {
     return undefined;
   }
-  await assertExists(resolved, `Guidance skill directory was not found: ${resolved}`);
+  await assertDirectory(resolved, "Guidance skill directory");
   return resolved;
 }
 
@@ -948,6 +968,22 @@ async function prepareInitialResearchSkillDir(project: ProjectInputs, seedSkillD
 
 function resolveProjectConfigPath(project: ProjectInputs, path: string): string {
   return isAbsolute(path) ? path : resolve(project.root, path);
+}
+
+/**
+ * `stat` follows links, so a link to a directory passes. A regular file fails
+ * here instead of later, when the harness tries to list it as a directory.
+ */
+async function assertDirectory(path: string, name: string): Promise<void> {
+  let metadata;
+  try {
+    metadata = await stat(path);
+  } catch (error) {
+    throw new Error(`${name} was not found: ${path}`, { cause: error });
+  }
+  if (!metadata.isDirectory()) {
+    throw new Error(`${name} is not a directory: ${path}`);
+  }
 }
 
 async function assertExists(path: string, message: string): Promise<void> {
