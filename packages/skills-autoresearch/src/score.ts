@@ -1,4 +1,4 @@
-import { EvalCase, EvalScore, EvalScoreSchema, Track, parseWithSchema } from "./schemas.js";
+import { EvalCase, EvalScore, JudgeScoreSchema, Track, parseWithSchema } from "./schemas.js";
 
 export function extractScoreJson(response: string): unknown {
   try {
@@ -11,7 +11,7 @@ export function extractScoreJson(response: string): unknown {
 }
 
 export function parseEvalScore(response: string, evalCase: EvalCase, track: Track): EvalScore {
-  const score = parseWithSchema(EvalScoreSchema, extractScoreJson(response), "judge score");
+  const score = parseWithSchema(JudgeScoreSchema, extractScoreJson(response), "judge score");
   validateEvalScore(score, evalCase, track);
   return score;
 }
@@ -85,9 +85,44 @@ export function validateEvalScore(score: EvalScore, evalCase: EvalCase, track: T
   }
 
   const dimensionTotal = score.dimensions.reduce((sum, dimension) => sum + dimension.score, 0);
-  if (scoresDiffer(score.total_score, dimensionTotal)) {
+  const verification = score.verification;
+  if (!verification) {
+    if (scoresDiffer(score.total_score, dimensionTotal)) {
+      throw new Error(
+        `${subject} has total_score ${score.total_score}, but its dimension scores add up to ${dimensionTotal}`
+      );
+    }
+    return;
+  }
+
+  // With a verifier verdict, the dimensions explain the judge's total and the verdict explains the final total.
+  if (scoresDiffer(verification.judge_total_score, dimensionTotal)) {
     throw new Error(
-      `${subject} has total_score ${score.total_score}, but its dimension scores add up to ${dimensionTotal}`
+      `${subject} has verification.judge_total_score ${verification.judge_total_score}, ` +
+        `but its dimension scores add up to ${dimensionTotal}`
     );
   }
+  const expectedTotal = verifiedTotalScore(verification.judge_total_score, score.max_score, verification, subject);
+  if (scoresDiffer(score.total_score, expectedTotal)) {
+    throw new Error(
+      `${subject} has total_score ${score.total_score}, expected ${expectedTotal} after the ` +
+        `${verification.passed ? "passed" : "failed"} verifier verdict`
+    );
+  }
+}
+
+/** The total a score must carry once the verifier's verdict is applied to the judge's total. */
+export function verifiedTotalScore(
+  judgeTotalScore: number,
+  maxScore: number,
+  verification: { passed: boolean; failed_score_cap?: number },
+  subject = "Score"
+): number {
+  if (verification.passed) {
+    return judgeTotalScore;
+  }
+  if (verification.failed_score_cap === undefined) {
+    throw new Error(`${subject} records a failed verifier verdict without failed_score_cap`);
+  }
+  return Math.min(judgeTotalScore, verification.failed_score_cap * maxScore);
 }

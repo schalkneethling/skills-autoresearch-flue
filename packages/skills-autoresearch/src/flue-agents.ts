@@ -3,7 +3,7 @@
 import { useAgentFinish, useDataWriter, useInitialData, useModel, useResponseFinish, useTool } from "@flue/runtime";
 import * as v from "valibot";
 
-import { ModelProduceResponseSchema, EvalScoreSchema, SkillResearchPatchSchema } from "./schemas.js";
+import { ModelProduceResponseSchema, JudgeScoreSchema, SkillResearchPatchSchema } from "./schemas.js";
 import {
   AlternativeAssessmentSchema,
   AssetRelationshipSchema,
@@ -153,7 +153,7 @@ export function Judge() {
     channel: JUDGE_DATA_CHANNEL,
     toolName: "submit_judge_result",
     description: "Submit the rubric score and end the response.",
-    schema: EvalScoreSchema
+    schema: JudgeScoreSchema
   });
 
   return [

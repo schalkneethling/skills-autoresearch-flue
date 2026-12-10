@@ -153,6 +153,7 @@ Important fields:
 - `max_iterations`: maximum candidate-improvement attempts.
 - `max_concurrency`: maximum eval cases to run at the same time. This changes parallelism, not the total number of planned calls.
 - `budget_usd`: optional observed-cost cap. When provider usage and known pricing are available, the harness stops before starting more model calls once observed cost reaches this amount.
+- `verifier`: optional deterministic check that runs on every eval's producer output and can cap its score. See [Verifier](#verifier).
 - `models.producer`: model that produces eval outputs. The default config uses a cheaper/smaller model here.
 - `models.judge`: model that scores producer outputs. The default config uses a stronger model here.
 - `models.researcher`: model that patches the skill.
@@ -421,6 +422,54 @@ For Flue-backed runs, the application builds a small generated workspace contain
 
 The judge should not score skill instructions directly.
 
+## Verifier
+
+A judge is a model, so it can be talked into a good score by output that is wrong in a way a program could have caught: a review that cites a file that does not exist, JSON that does not parse, a required section that is missing. A verifier is a command you write that checks the producer's output deterministically. A failed check caps that eval's score, whatever the judge said.
+
+```json
+"verifier": {
+  "command": ["node", "scripts/verify.mjs"],
+  "timeout_seconds": 60,
+  "failed_score_cap": 0
+}
+```
+
+- `command`: the argument list to run. It runs without a shell, with the project root as its working directory, so a relative script path resolves against the project.
+- `timeout_seconds`: optional, default 60.
+- `failed_score_cap`: optional, default 0. A fraction of the eval's `max_score`. A failed verdict lowers `total_score` to at most this fraction; it never raises a score.
+
+The verifier runs once per eval, after the judge has scored the output, in `baseline`, `evaluate` and `research` runs. The harness gives it three environment variables:
+
+| Variable                    | Value                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------- |
+| `AUTORESEARCH_OUTPUT_DIR`   | A directory holding a clean copy of this eval's producer output files and nothing else. |
+| `AUTORESEARCH_EVAL_ID`      | The eval's `id`, so one script can apply different checks per eval.                     |
+| `AUTORESEARCH_PROJECT_ROOT` | The project root, for reading `input/`, `reference/` or `evals/`.                       |
+
+`ANTHROPIC_API_KEY` is removed from the verifier's environment, because its output is persisted and shown to the researcher.
+
+Exit code 0 passes. Any other exit code fails, and so does running past the timeout. A command that cannot start, for example a misspelled executable, stops the run with an error; it is treated as a configuration mistake and not as a failed verdict.
+
+The verdict is written beside the eval's output as `verifier-result.json`, with the command, exit code, the last part of stdout and stderr, and a SHA-256 hash of each output file it checked. The score file records the outcome:
+
+```json
+{
+  "total_score": 0,
+  "max_score": 1,
+  "dimensions": [{ "id": "clarity", "score": 0.8, "max_score": 1, "rationale": "..." }],
+  "verification": {
+    "passed": false,
+    "judge_total_score": 0.8,
+    "failed_score_cap": 0,
+    "detail": "Verifier exited with code 1.\nRESULT.md does not mention risk"
+  }
+}
+```
+
+The dimensions and `judge_total_score` keep what the judge decided; `total_score` is what counts toward aggregates, the target score and regression checks. The judge transcript keeps the judge's uncapped score. The judge never sees the verdict, and the researcher is told which evals failed verification and why, so write failure messages to stderr that explain what to fix.
+
+`--resume` reuses a persisted verdict when its command and output-file hashes still match, and checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is not verified; generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
+
 ## Baseline
 
 The safest first run is an imported baseline. It lets you validate project loading and aggregation before spending model calls.
@@ -628,6 +677,7 @@ my-autoresearch-project/workspace/iterations/1/
   outputs/<eval-id>/RESULT.md
   outputs/<eval-id>/producer-flue-transcript.json
   outputs/<eval-id>/judge-flue-transcript.json
+  outputs/<eval-id>/verifier-result.json      only when a verifier is configured
   scores-0.json
   summary.json
 ```

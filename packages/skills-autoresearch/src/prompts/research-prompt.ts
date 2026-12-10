@@ -36,6 +36,7 @@ export function buildResearchPrompt({
     "",
     ...formatRegressionContext(request.baselineScores, request.previousScores, request.previousAggregate),
     "",
+    ...formatVerifierFailures(request.previousScores),
     "Previous aggregate:",
     fencedJson(request.previousAggregate),
     "",
@@ -121,6 +122,23 @@ function formatRegressionContext(
       (regression) =>
         `- ${regression.evalId}: baseline ${regression.baselineScore}/${regression.baselineMaxScore}, previous ${regression.previousScore}/${regression.previousMaxScore}`
     )
+  ];
+}
+
+/** Names the evals whose output failed the project's deterministic verifier, which capped their score. */
+function formatVerifierFailures(previousScores: EvalScore[]): string[] {
+  const failed = previousScores.filter((score) => score.verification?.passed === false);
+  if (failed.length === 0) {
+    return [];
+  }
+  return [
+    "Verifier failures:",
+    "The project's deterministic verifier rejected these producer outputs and capped their total score. Fix the cause before chasing rubric points:",
+    ...failed.map(
+      (score) =>
+        `- ${score.eval_id}: judge total ${score.verification?.judge_total_score}/${score.max_score}, capped to ${score.total_score}. ${score.verification?.detail ?? ""}`
+    ),
+    ""
   ];
 }
 

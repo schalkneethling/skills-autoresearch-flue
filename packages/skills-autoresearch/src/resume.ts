@@ -10,6 +10,7 @@ import {
   EvalCase,
   EvalScore,
   EvalScoreSchema,
+  JudgeScoreSchema,
   ModelProduceResponseSchema,
   OutputFile,
   SkillResearchPatchSchema,
@@ -225,7 +226,7 @@ export async function inspectJudgeArtifact(
   try {
     const transcript = parseTranscript(contents.value, transcriptPath);
     validateTranscriptPhase(transcript.request, `judge eval ${evalCase.id}`, transcriptPath);
-    const score = parseWithSchema(EvalScoreSchema, parseTranscriptResponse(transcript.response), transcriptPath);
+    const score = parseWithSchema(JudgeScoreSchema, parseTranscriptResponse(transcript.response), transcriptPath);
     validateEvalScore(score, evalCase, track, transcriptPath);
     return { status: "complete", value: { transcriptPath, score } };
   } catch (error) {

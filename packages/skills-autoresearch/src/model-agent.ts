@@ -18,7 +18,7 @@ import { readBoundedFileHandle } from "./bounded-file.js";
 import {
   EvalCase,
   EvalScore,
-  EvalScoreSchema,
+  JudgeScoreSchema,
   GuidanceLedger,
   GuidanceLedgerSchema,
   ModelConfig,
@@ -391,7 +391,7 @@ export function parseModelJudgeResponse(response: string, evalCase: EvalCase, tr
 }
 
 export function validateModelJudgeResponse(response: unknown, evalCase: EvalCase, track: Track): EvalScore {
-  const score = parseWithSchema(EvalScoreSchema, response, "model judge response");
+  const score = parseWithSchema(JudgeScoreSchema, response, "model judge response");
   validateEvalScore(score, evalCase, track);
   return score;
 }

@@ -27,6 +27,19 @@ export const TrackSchema = v.object({
   requires_description: v.optional(v.boolean(), false)
 });
 
+/**
+ * A deterministic check that runs on each eval's producer output. `command` is
+ * an argument list run without a shell from the project root. Exit code 0
+ * passes; any other exit code, or running past `timeout_seconds`, fails.
+ * A failed verdict lowers the eval's total score to at most
+ * `failed_score_cap` times its maximum score.
+ */
+export const VerifierConfigSchema = v.object({
+  command: v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1)),
+  timeout_seconds: v.optional(v.pipe(v.number(), v.minValue(1), v.maxValue(3600)), 60),
+  failed_score_cap: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1)), 0)
+});
+
 export const ProjectConfigSchema = v.object({
   skill_name: v.pipe(v.string(), v.minLength(1)),
   topic_group: v.pipe(v.string(), v.minLength(1)),
@@ -40,6 +53,7 @@ export const ProjectConfigSchema = v.object({
   model: v.optional(ModelConfigSchema),
   models: v.optional(RoleModelsSchema),
   roles: RolesConfigSchema,
+  verifier: v.optional(VerifierConfigSchema),
   tracks: v.pipe(v.array(TrackSchema), v.minLength(1))
 });
 
@@ -78,7 +92,8 @@ export const EvalScoreDimensionSchema = v.object({
   rationale: v.pipe(v.string(), v.minLength(1))
 });
 
-export const EvalScoreSchema = v.object({
+/** The score exactly as a judge submits it. A judge cannot set `verification`. */
+export const JudgeScoreSchema = v.object({
   eval_id: v.pipe(v.string(), v.minLength(1)),
   eval_type: v.pipe(v.string(), v.minLength(1)),
   track_id: v.pipe(v.string(), v.minLength(1)),
@@ -86,6 +101,42 @@ export const EvalScoreSchema = v.object({
   max_score: v.pipe(v.number(), v.minValue(0)),
   dimensions: v.pipe(v.array(EvalScoreDimensionSchema), v.minLength(1)),
   summary: v.pipe(v.string(), v.minLength(1))
+});
+
+/**
+ * What the configured verifier decided for this eval, and how it changed the
+ * score. `judge_total_score` keeps the judge's own total, which still equals
+ * the sum of the dimension scores. After a failed verdict `total_score` is the
+ * smaller of that total and `failed_score_cap` times `max_score`.
+ */
+export const ScoreVerificationSchema = v.object({
+  passed: v.boolean(),
+  judge_total_score: v.pipe(v.number(), v.minValue(0)),
+  failed_score_cap: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1))),
+  detail: v.optional(v.string())
+});
+
+/** A persisted score: the judge's score, plus the verifier's verdict when a verifier is configured. */
+export const EvalScoreSchema = v.object({
+  ...JudgeScoreSchema.entries,
+  verification: v.optional(ScoreVerificationSchema)
+});
+
+export const VerifierOutputFileSchema = v.object({
+  path: v.pipe(v.string(), v.minLength(1)),
+  sha256: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u))
+});
+
+/** The verdict persisted beside an eval's output as `verifier-result.json`. */
+export const VerifierResultSchema = v.object({
+  eval_id: v.pipe(v.string(), v.minLength(1)),
+  command: v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1)),
+  passed: v.boolean(),
+  exit_code: v.nullable(v.number()),
+  timed_out: v.boolean(),
+  stdout: v.string(),
+  stderr: v.string(),
+  output_files: v.array(VerifierOutputFileSchema)
 });
 
 export const OutputFileSchema = v.object({
@@ -147,6 +198,8 @@ export type EvalCase = v.InferOutput<typeof EvalCaseSchema>;
 export type EvalCasesFile = v.InferOutput<typeof EvalCasesFileSchema>;
 export type ScoreDimension = v.InferOutput<typeof ScoreDimensionSchema>;
 export type EvalScore = v.InferOutput<typeof EvalScoreSchema>;
+export type VerifierConfig = v.InferOutput<typeof VerifierConfigSchema>;
+export type VerifierResult = v.InferOutput<typeof VerifierResultSchema>;
 export type OutputFile = v.InferOutput<typeof OutputFileSchema>;
 export type ModelProduceResponse = v.InferOutput<typeof ModelProduceResponseSchema>;
 export type SkillMetadata = v.InferOutput<typeof SkillMetadataSchema>;

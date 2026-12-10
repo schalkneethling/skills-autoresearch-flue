@@ -18,7 +18,7 @@ import {
   RESEARCHER_DATA_CHANNEL
 } from "./flue-agents.js";
 import {
-  EvalScoreSchema,
+  JudgeScoreSchema,
   ModelProduceResponseSchema,
   parseWithSchema,
   SkillResearchPatchSchema,
@@ -100,7 +100,7 @@ class DefaultFlueRoleRuntime implements FlueRoleRuntime {
   }
 
   judge(request: FlueRoleRequest): Promise<FlueRoleResult<EvalScore>> {
-    return this.#dispatch(Judge, "judge", JUDGE_DATA_CHANNEL, EvalScoreSchema, request);
+    return this.#dispatch(Judge, "judge", JUDGE_DATA_CHANNEL, JudgeScoreSchema, request);
   }
 
   research(request: FlueRoleRequest): Promise<FlueRoleResult<SkillResearchPatch>> {

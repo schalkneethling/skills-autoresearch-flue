@@ -83,6 +83,7 @@ workspace/iterations/<n>/
     RESULT.md
     producer-flue-transcript.json
     judge-flue-transcript.json
+    verifier-result.json        only when config.json sets a verifier
   scores-0.json
   summary.json
 ```
@@ -97,7 +98,8 @@ Important contracts:
 
 - `ProjectConfigSchema`
 - `EvalCasesFileSchema`
-- `EvalScoreSchema`
+- `EvalScoreSchema` (a persisted score) and `JudgeScoreSchema` (what a judge may submit)
+- `VerifierConfigSchema` and `VerifierResultSchema`
 - `ModelProduceResponseSchema`
 - `SkillResearchPatchSchema`
 - `AnalysisOpportunitiesDocumentSchema`

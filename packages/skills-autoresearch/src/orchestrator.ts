@@ -17,7 +17,8 @@ import {
   inspectScoreArtifact,
   inspectSummaryArtifact
 } from "./resume.js";
-import { judgeEval, runEval, runWithConcurrency, EvalAgent } from "./runner.js";
+import { judgeEval, runEval, runWithConcurrency, verifyOptionsForEval, EvalAgent } from "./runner.js";
+import { applyVerifier } from "./verifier.js";
 import { EvalScore } from "./schemas.js";
 
 export type RunEvent =
@@ -399,8 +400,9 @@ async function resumeInitialBaseline(
         throw new Error(`Cannot resume baseline judge for eval "${evalCase.id}": ${judgeArtifact.reason}`);
       }
       if (judgeArtifact.status === "complete") {
-        await persistEvalScore(outputRoot, index, judgeArtifact.value.score);
-        return judgeArtifact.value.score;
+        const recovered = await applyVerifier(verifyOptionsForEval(request), judgeArtifact.value.score);
+        await persistEvalScore(outputRoot, index, recovered);
+        return recovered;
       }
 
       const producerArtifact = await inspectProducerArtifact(evalOutputDir, evalCase.id);
@@ -680,8 +682,12 @@ async function resumeIterationScores(
     }
     if (judgeArtifact.status === "complete") {
       emit({ type: "eval-judge-resumed", iteration, evalId: evalCase.id });
-      await persistEvalScore(iterationDir, index, judgeArtifact.value.score);
-      return judgeArtifact.value.score;
+      const recovered = await applyVerifier(
+        verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
+        judgeArtifact.value.score
+      );
+      await persistEvalScore(iterationDir, index, recovered);
+      return recovered;
     }
 
     const producerArtifact = await inspectProducerArtifact(evalOutputDir, evalCase.id);
@@ -749,10 +755,22 @@ async function inspectConfiguredScores(
       if (judgeArtifact.status === "invalid" || judgeArtifact.status === "incomplete") {
         throw new Error(`Cannot reconcile score ${index} for eval "${evalCase.id}": ${judgeArtifact.reason}`);
       }
-      if (judgeArtifact.status === "complete" && !isDeepStrictEqual(artifact.value, judgeArtifact.value.score)) {
-        throw new Error(
-          `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match judge transcript`
+      if (judgeArtifact.status === "complete") {
+        // A persisted score is the judge transcript's score with the persisted verifier verdict applied.
+        // `reuse-only` reads that verdict and never starts the verifier.
+        const expected = await applyVerifier(
+          {
+            ...verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
+            mode: "reuse-only"
+          },
+          judgeArtifact.value.score
         );
+        if (!isDeepStrictEqual(artifact.value, expected)) {
+          throw new Error(
+            `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match judge transcript` +
+              (project.config.verifier ? " and verifier verdict" : "")
+          );
+        }
       }
       return artifact.value;
     })

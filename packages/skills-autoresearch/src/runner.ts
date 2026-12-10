@@ -4,6 +4,7 @@ import { resolveModel } from "./model.js";
 import { trackForEval } from "./project.js";
 import { createEvalSandbox, EvalSandbox } from "./sandbox.js";
 import { validateEvalScore } from "./score.js";
+import { applyVerifier } from "./verifier.js";
 import { EvalCase, EvalScore, ModelConfig, OutputFile, ProjectConfig, RoleModels, Track } from "./schemas.js";
 
 export interface EvalRunRequest {
@@ -39,7 +40,28 @@ export interface EvalAgent {
 
 export async function runEval(request: EvalRunRequest, agent: EvalAgent): Promise<EvalScore> {
   const agentRequest = createEvalAgentRequest(request);
-  return checkedScore(await agent.run(agentRequest), agentRequest);
+  return verifiedScore(request, agentRequest, await agent.run(agentRequest));
+}
+
+/** Checks the agent's score, applies the project's verifier when one is configured, and checks the result. */
+async function verifiedScore(
+  request: EvalRunRequest,
+  agentRequest: EvalAgentRequest,
+  judged: EvalScore
+): Promise<EvalScore> {
+  const verified = await applyVerifier(verifyOptionsForEval(request), checkedScore(judged, agentRequest));
+  return checkedScore(verified, agentRequest);
+}
+
+export function verifyOptionsForEval(
+  request: Pick<EvalRunRequest, "config" | "projectRoot" | "evalCase" | "outputRoot">
+) {
+  return {
+    verifier: request.config.verifier,
+    projectRoot: request.projectRoot,
+    evalId: request.evalCase.id,
+    evalOutputDir: join(request.outputRoot, request.evalCase.id)
+  };
 }
 
 /**
@@ -63,7 +85,7 @@ export async function judgeEval(
     );
   }
   const agentRequest = createEvalAgentRequest(request);
-  return checkedScore(await agent.judge(agentRequest, outputFiles), agentRequest);
+  return verifiedScore(request, agentRequest, await agent.judge(agentRequest, outputFiles));
 }
 
 function createEvalAgentRequest(request: EvalRunRequest): EvalAgentRequest {
