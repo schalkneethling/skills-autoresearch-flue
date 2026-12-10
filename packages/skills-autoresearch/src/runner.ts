@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { ModelRunCostTracker } from "./cost.js";
+import type { RoleInstructions } from "./flue-roles.js";
 import { resolveModel } from "./model.js";
 import { trackForEval } from "./project.js";
 import { createEvalSandbox, EvalSandbox } from "./sandbox.js";
@@ -14,6 +15,8 @@ export interface EvalRunRequest {
   baseline: boolean;
   targetSkillDir?: string;
   outputRoot: string;
+  /** `ProjectInputs.roleInstructions`: role file text, keyed by role label. */
+  roleInstructions?: RoleInstructions;
   model?: Partial<ModelConfig>;
   costTracker?: ModelRunCostTracker;
 }
@@ -24,6 +27,11 @@ export interface EvalAgentRequest {
   role: string;
   baseline?: boolean;
   modelRoles?: {
+    judge?: string;
+  };
+  /** Text of the producer's and the judge's role files, when those files have a body. */
+  roleInstructions?: {
+    producer?: string;
     judge?: string;
   };
   targetSkill?: string;
@@ -108,6 +116,10 @@ function createEvalAgentRequest(request: EvalRunRequest): EvalAgentRequest {
     baseline: request.baseline,
     modelRoles: {
       judge: request.config.roles.judge
+    },
+    roleInstructions: {
+      producer: request.roleInstructions?.[role],
+      judge: request.roleInstructions?.[request.config.roles.judge]
     },
     targetSkill: request.baseline ? undefined : track.target_skill,
     model,

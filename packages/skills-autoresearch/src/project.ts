@@ -2,6 +2,7 @@ import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { resolveContainedPath } from "./contained-path.js";
 import { EvalCasesFile, EvalCasesFileSchema, ProjectConfig, ProjectConfigSchema, parseWithSchema } from "./schemas.js";
+import { loadRoleInstructions, RoleInstructions } from "./flue-roles.js";
 import { projectLayout } from "./project-layout.js";
 
 export interface ProjectInputs {
@@ -9,6 +10,8 @@ export interface ProjectInputs {
   config: ProjectConfig;
   evals: EvalCasesFile;
   rubric: string;
+  /** Instruction text of each configured role's Markdown file, keyed by role label. */
+  roleInstructions: RoleInstructions;
   referenceDir: string;
   baselineDir?: string;
 }
@@ -37,11 +40,14 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
   const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
   await assertDeclaredInputFilesExist(join(root, "input"), evals);
 
+  const config = parseWithSchema(ProjectConfigSchema, configJson, "config.json");
+
   return {
     root,
-    config: parseWithSchema(ProjectConfigSchema, configJson, "config.json"),
+    config,
     evals,
     rubric,
+    roleInstructions: await loadRoleInstructions(root, config),
     referenceDir,
     baselineDir: (await exists(baselineDir)) ? baselineDir : undefined
   };

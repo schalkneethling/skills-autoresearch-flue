@@ -78,6 +78,7 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
         {
           config: project.config,
           projectRoot: project.root,
+          roleInstructions: project.roleInstructions,
           evalCase,
           baseline: false,
           targetSkillDir: snapshotDir,

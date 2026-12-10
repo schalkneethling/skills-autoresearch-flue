@@ -69,7 +69,7 @@ my-autoresearch-project/
 
 Use `fixtures/projects/release-notes-alpha/` as the working example.
 
-`roles/` holds one Markdown file per role label that `config.json` names in `roles.judge`, `roles.skill_builder`, and each `tracks[].role`. The harness refuses to run when a label has no matching file. See [Config](#config) for what the files do.
+`roles/` holds one Markdown file per role label that `config.json` names in `roles.judge`, `roles.skill_builder`, and each `tracks[].role`. The harness refuses to run when a label has no matching file, and adds each file's text to that role's prompt. See [Config](#config) for the details.
 
 `workspace/baseline/` does not need to exist before the first run. The [`baseline` command](#generate-an-initial-baseline) creates it.
 
@@ -157,14 +157,15 @@ Important fields:
 - `models.producer`: model that produces eval outputs. The default config uses a cheaper/smaller model here.
 - `models.judge`: model that scores producer outputs. The default config uses a stronger model here.
 - `models.researcher`: model that patches the skill.
-- `roles.judge`: judge role label included in judge prompts.
-- `tracks[].role`: producer role label included in producer prompts.
+- `roles.judge`: judge role label. The label and the text of its role file are included in judge prompts.
+- `roles.skill_builder`: researcher role label. The text of its role file is included in research prompts.
+- `tracks[].role`: producer role label. The label and the text of its role file are included in producer prompts.
 
 These role/model choices are starting suggestions, not requirements. Try different producer, judge, and researcher models for your project, then compare cost, speed, score stability, and the usefulness of the resulting candidate skill.
 
-Every configured role label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the project root, for example `roles/eval-judge.md` for the label `eval-judge`. The harness checks only that the file exists, so a missing file stops the run before any model call. It does not read the file's contents today: the label itself is what reaches the prompt. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point. Role files in the harness checkout are not used for your project.
+Every configured role label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the project root, for example `roles/eval-judge.md` for the label `eval-judge`. A missing file stops the run before any model call. The file's Markdown body is added to the matching role's prompt: `tracks[].role` text goes to the producer, `roles.judge` text to the judge, and `roles.skill_builder` text to the researcher, each under a heading that says it comes from the project's role file. YAML front matter (the block between `---` lines at the top) is not sent, and a file with no body adds nothing. A role file may be at most 64 KiB, and when both `roles/` and `.flue/roles/` hold a file for one label, `roles/` wins. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point. Role files in the harness checkout are not used for your project.
 
-The configured role labels are application-level prompt context; role files do not register Flue agents. Runtime behavior comes from the addressable producer, judge, researcher, and determinizer functions in `packages/skills-autoresearch/src/flue-agents.ts`.
+The role files are application-level prompt context; they do not register Flue agents and cannot replace an agent's base instructions. Runtime behavior comes from the addressable producer, judge, researcher, and determinizer functions in `packages/skills-autoresearch/src/flue-agents.ts`.
 
 For a multi-skill project, use one track per skill or skill responsibility. For example, a security project might have an `audit` track that targets `skills/security-audit` and an `authoring` track that targets `skills/secure-authoring`.
 

@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { constants } from "node:fs";
-import { copyFile, cp, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { ModelCallRole, ModelUsage } from "./cost.js";
 import { SkillResearcher, SkillResearchRequest } from "./orchestrator.js";
@@ -14,7 +14,7 @@ import { EvalAgent, EvalAgentRequest } from "./runner.js";
 import { buildJudgePrompt } from "./prompts/judge-prompt.js";
 import { buildProducePrompt } from "./prompts/produce-prompt.js";
 import { buildResearchPrompt } from "./prompts/research-prompt.js";
-import { readBoundedFileHandle } from "./bounded-file.js";
+import { readBoundedRegularFile } from "./bounded-file.js";
 import {
   EvalCase,
   EvalScore,
@@ -736,24 +736,8 @@ async function readFilesFromMount(root: string | undefined): Promise<Array<{ pat
   const files = await listTextFiles(root);
   return Promise.all(
     files.map(async (path) => {
-      const metadata = await lstat(path);
-      if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 1024 * 1024) {
-        throw new Error(`Mounted file exceeds the 1 MiB limit or is not a regular file: ${path}`);
-      }
-      const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try {
-        const openedMetadata = await handle.stat();
-        if (!openedMetadata.isFile() || openedMetadata.dev !== metadata.dev || openedMetadata.ino !== metadata.ino) {
-          throw new Error(`Mounted file changed while opening or is not a regular file: ${path}`);
-        }
-        const buffer = await readBoundedFileHandle(handle, openedMetadata, 1024 * 1024, {
-          changed: () => new Error(`Mounted file changed while reading or exceeds the 1 MiB limit: ${path}`),
-          oversized: () => new Error(`Mounted file exceeds the 1 MiB limit: ${path}`)
-        });
-        return { path: relative(root, path), contents: buffer.toString("utf8") };
-      } finally {
-        await handle.close();
-      }
+      const buffer = await readBoundedRegularFile(path, 1024 * 1024, "Mounted file", "1 MiB");
+      return { path: relative(root, path), contents: buffer.toString("utf8") };
     })
   );
 }

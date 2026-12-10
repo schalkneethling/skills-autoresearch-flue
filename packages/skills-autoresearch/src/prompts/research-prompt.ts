@@ -1,7 +1,7 @@
 import { AggregateReport } from "../aggregate.js";
 import { SkillResearchRequest } from "../orchestrator.js";
 import { EvalScore, GuidanceLedger } from "../schemas.js";
-import { formatFileSet, fencedJson, MountedFile } from "./shared.js";
+import { formatFileSet, formatRoleInstructions, fencedJson, MountedFile } from "./shared.js";
 
 export interface ResearchPromptInput {
   request: SkillResearchRequest;
@@ -33,6 +33,10 @@ export function buildResearchPrompt({
     request.guidanceSkillDir
       ? "Seed/reference skill guidance is available under ./seed-reference for this research phase."
       : "No separate seed/reference skill guidance directory is configured for this research phase.",
+    ...formatRoleInstructions(
+      "Skill builder role instructions",
+      request.project.roleInstructions[request.project.config.roles.skill_builder]
+    ),
     "",
     ...formatRegressionContext(request.baselineScores, request.previousScores, request.previousAggregate),
     "",

@@ -1,5 +1,5 @@
 import { EvalAgentRequest } from "../runner.js";
-import { formatFileSet, fencedJson, MountedFile } from "./shared.js";
+import { formatFileSet, formatRoleInstructions, fencedJson, MountedFile } from "./shared.js";
 
 export interface JudgePromptInput {
   request: EvalAgentRequest;
@@ -30,6 +30,7 @@ export function buildJudgePrompt({
     inputFiles
       ? "Available paths: ./evals, ./input, ./reference, ./output."
       : "Available paths: ./evals, ./reference, ./output.",
+    ...formatRoleInstructions("Judge role instructions", request.roleInstructions?.judge),
     "",
     "Eval case JSON:",
     fencedJson(request.evalCase),

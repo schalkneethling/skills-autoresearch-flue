@@ -312,6 +312,7 @@ async function generateInitialBaseline(
         {
           config: project.config,
           projectRoot: project.root,
+          roleInstructions: project.roleInstructions,
           evalCase,
           baseline: true,
           outputRoot,
@@ -388,6 +389,7 @@ async function resumeInitialBaseline(
       const request = {
         config: project.config,
         projectRoot: project.root,
+        roleInstructions: project.roleInstructions,
         evalCase,
         baseline: true,
         outputRoot,
@@ -632,6 +634,7 @@ async function runFreshIterationScores(
       {
         config: project.config,
         projectRoot: project.root,
+        roleInstructions: project.roleInstructions,
         evalCase,
         baseline: false,
         targetSkillDir: candidateSkillDir,
@@ -709,6 +712,7 @@ async function resumeIterationScores(
     const request = {
       config: project.config,
       projectRoot: project.root,
+      roleInstructions: project.roleInstructions,
       evalCase,
       baseline: false,
       targetSkillDir: candidateSkillDir,
