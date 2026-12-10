@@ -251,6 +251,9 @@ test("orchestrator generates initial baseline by default without counting it as 
 test("orchestrator skips research when the baseline already reaches target score", async () => {
   const root = await tempProject();
   await writeFixture(root, syntheticConfig, syntheticEvals);
+  const seedSkill = join(root, "seed-skill");
+  await mkdir(seedSkill, { recursive: true });
+  await writeFile(join(seedSkill, "SKILL.md"), "# Release Summary\n");
   const agent: EvalAgent = {
     async run(request) {
       return score(request.evalCase.id, request.evalCase.eval_type, request.track.id, 0.95);
@@ -266,7 +269,8 @@ test("orchestrator skips research when the baseline already reaches target score
     projectRoot: root,
     agent,
     researcher,
-    runResearch: true
+    runResearch: true,
+    seedSkillDir: seedSkill
   });
 
   expect(result.completedIterations).toBe(0);

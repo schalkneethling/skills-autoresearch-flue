@@ -262,7 +262,7 @@ test("a generated baseline writes its summary and imports cleanly on the next ru
   expect(client.requests).toHaveLength(2);
 });
 
-test("research refuses a seed skill that contains a symlink before the researcher runs", async () => {
+test("research refuses a seed skill that contains a symlink before any model call", async () => {
   const root = await tempProject();
   await writeFixture(root, { ...syntheticConfig, target_score: 0.8, max_iterations: 1 }, syntheticEvals);
   const seedSkillDir = join(root, "seed-skill");
@@ -271,11 +271,7 @@ test("research refuses a seed skill that contains a symlink before the researche
   await writeFile(join(root, "outside.md"), "Outside the skill.\n");
   await symlink(join(root, "outside.md"), join(seedSkillDir, "linked.md"));
 
-  const evalCase = syntheticEvals.evals[0];
-  const client = new QueueModelClient([
-    JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Baseline summary.\n" }] }),
-    JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", 0.4))
-  ]);
+  const client = new QueueModelClient([]);
 
   await expect(
     orchestrateBaseline({
@@ -287,7 +283,43 @@ test("research refuses a seed skill that contains a symlink before the researche
     })
   ).rejects.toThrow(/Skill directory must not contain a symlink: .*linked\.md/u);
 
-  // Only the baseline producer and judge ran: the researcher was never called.
-  expect(client.requests).toHaveLength(2);
-  await expect(stat(join(root, "workspace", "iterations", "1", "skill"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(client.requests).toHaveLength(0);
+  await expect(stat(join(root, "workspace", "baseline"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("research reports a missing seed skill before any model call", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, target_score: 0.8, max_iterations: 1 }, syntheticEvals);
+  const client = new QueueModelClient([]);
+
+  await expect(
+    orchestrateBaseline({
+      projectRoot: root,
+      agent: new ModelEvalAgent(client),
+      researcher: new ModelSkillResearcher(client),
+      runResearch: true,
+      seedSkillDir: join(root, "missing-skill")
+    })
+  ).rejects.toThrow(/Seed skill directory was not found/u);
+
+  expect(client.requests).toHaveLength(0);
+  await expect(stat(join(root, "workspace", "baseline"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("a baseline-only run does not need a seed skill", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const evalCase = syntheticEvals.evals[0];
+  const client = new QueueModelClient([
+    JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Baseline summary.\n" }] }),
+    JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", 0.4))
+  ]);
+
+  const result = await orchestrateBaseline({
+    projectRoot: root,
+    agent: new ModelEvalAgent(client),
+    runResearch: false
+  });
+
+  expect(result.aggregate.overall.normalizedScore).toBe(0.4);
 });

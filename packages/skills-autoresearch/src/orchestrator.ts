@@ -136,6 +136,8 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   const project = await loadProject(runOptions.projectRoot);
   emit({ type: "project-loaded", root: project.root });
   validateConfiguredFlueRoles(project.config, await loadAvailableFlueRoles(project.root));
+  // Resolved before the baseline so an unusable seed stops the run before any model call.
+  const researchSkills = runOptions.runResearch ? await resolveResearchSkills(project, options) : undefined;
   const costTracker = new ModelRunCostTracker(
     createModelCallPreview(project, {
       withBaseline: runOptions.withBaseline,
@@ -188,7 +190,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
     maxIterations: project.config.max_iterations
   });
 
-  if (!runOptions.runResearch) {
+  if (!researchSkills) {
     return finishRun(project, emit, events, costTracker, {
       project,
       baselineScores,
@@ -203,6 +205,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
     baselineScores,
     aggregate,
     { ...options, ...runOptions },
+    researchSkills,
     emit,
     costTracker
   );
@@ -433,16 +436,11 @@ async function runResearchIterations(
   baselineScores: EvalScore[],
   baselineAggregate: AggregateReport,
   options: OrchestrateOptions,
+  { seedSkillDir, guidanceSkillDir }: ResearchSkills,
   emit: (event: RunEvent) => void,
   costTracker: ModelRunCostTracker
 ): Promise<{ iterations: IterationResult[]; bestIteration?: IterationResult }> {
   const agent = options.agent;
-  const seedSkillDir = await resolveSeedSkillDir(project, options.seedSkillDir);
-  if ((project.config.research_start ?? "seed") !== "empty") {
-    // The seed becomes the first candidate snapshot. Refuse it here, before the researcher is paid for.
-    await assertNoSymlinksInSkill(seedSkillDir);
-  }
-  const guidanceSkillDir = await resolveGuidanceSkillDir(project, options.guidanceSkillDir, seedSkillDir);
   const layout = projectLayout(project.root);
   const guidanceLedgerPath = guidanceSkillDir ? layout.guidanceLedgerPath : undefined;
   const iterations: IterationResult[] = [];
@@ -887,6 +885,28 @@ function findScoreRegressions(baselineScores: EvalScore[], candidateScores: Eval
       };
     })
     .filter((regression): regression is ScoreRegression => Boolean(regression));
+}
+
+interface ResearchSkills {
+  seedSkillDir: string;
+  guidanceSkillDir: string | undefined;
+}
+
+/**
+ * Finds and checks the skills a research run starts from. The seed is checked
+ * for symbolic links only when it becomes the first candidate snapshot: with
+ * `research_start: "empty"` the first candidate starts from an empty directory.
+ */
+async function resolveResearchSkills(
+  project: ProjectInputs,
+  options: Pick<OrchestrateOptions, "seedSkillDir" | "guidanceSkillDir">
+): Promise<ResearchSkills> {
+  const seedSkillDir = await resolveSeedSkillDir(project, options.seedSkillDir);
+  if ((project.config.research_start ?? "seed") !== "empty") {
+    await assertNoSymlinksInSkill(seedSkillDir);
+  }
+  const guidanceSkillDir = await resolveGuidanceSkillDir(project, options.guidanceSkillDir, seedSkillDir);
+  return { seedSkillDir, guidanceSkillDir };
 }
 
 async function resolveSeedSkillDir(project: ProjectInputs, seedSkillDir?: string): Promise<string> {
