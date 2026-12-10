@@ -1,7 +1,13 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
-import { createModelCallPreview, ModelRunCostSummary, ModelRunCostTracker } from "./cost.js";
+import {
+  assertBudgetIsEnforceable,
+  CostSource,
+  createModelCallPreview,
+  ModelRunCostSummary,
+  ModelRunCostTracker
+} from "./cost.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { persistAggregate, persistEvalScore, RunEvent } from "./orchestrator.js";
 import { loadProject, ProjectInputs } from "./project.js";
@@ -17,6 +23,8 @@ export interface EvaluateSkillOptions {
   /** Name of the evaluation directory. Defaults to the skill directory's name. */
   label?: string;
   budgetUsd?: number;
+  /** How call costs are obtained. Defaults to the harness pricing table. */
+  costSource?: CostSource;
   agent: EvalAgent;
   onEvent?: (event: RunEvent) => void;
 }
@@ -56,10 +64,10 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
   const evaluationDir = projectLayout(project.root).evaluationDir(label);
   await assertNewEvaluation(evaluationDir, label);
 
-  const costTracker = new ModelRunCostTracker(
-    createModelCallPreview(project, { withBaseline: true, evaluateSkill: true }),
-    options.budgetUsd ?? project.config.budget_usd
-  );
+  const budgetUsd = options.budgetUsd ?? project.config.budget_usd;
+  const planned = createModelCallPreview(project, { withBaseline: true, evaluateSkill: true });
+  assertBudgetIsEnforceable(project, planned, budgetUsd, options.costSource ?? "pricing-table");
+  const costTracker = new ModelRunCostTracker(planned, budgetUsd);
   emit({ type: "cost-preview", summary: costTracker.summary() });
 
   await claimEvaluationDir(evaluationDir, label);

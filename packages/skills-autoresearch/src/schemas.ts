@@ -40,6 +40,16 @@ export const VerifierConfigSchema = v.object({
   failed_score_cap: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1)), 0)
 });
 
+/**
+ * Limits for the direct Anthropic client (`skills-autoresearch --model-client
+ * anthropic`). The Flue runtime takes its output limit from its own model
+ * registry and ignores these.
+ */
+export const ModelLimitsSchema = v.object({
+  max_output_tokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  request_timeout_seconds: v.optional(v.pipe(v.number(), v.minValue(1)))
+});
+
 export const ProjectConfigSchema = v.object({
   skill_name: v.pipe(v.string(), v.minLength(1)),
   topic_group: v.pipe(v.string(), v.minLength(1)),
@@ -52,6 +62,7 @@ export const ProjectConfigSchema = v.object({
   budget_usd: v.optional(v.pipe(v.number(), v.minValue(0))),
   model: v.optional(ModelConfigSchema),
   models: v.optional(RoleModelsSchema),
+  model_limits: v.optional(ModelLimitsSchema),
   roles: RolesConfigSchema,
   verifier: v.optional(VerifierConfigSchema),
   tracks: v.pipe(v.array(TrackSchema), v.minLength(1))

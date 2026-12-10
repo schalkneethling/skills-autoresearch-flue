@@ -2,6 +2,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AnthropicMessagesClient,
+  anthropicClientLimits,
   applyOutputFiles,
   buildJudgeModelRequest,
   buildProduceModelRequest,
@@ -799,4 +800,52 @@ test("AnthropicMessagesClient retries rate limits and aborts a timed-out attempt
   controller.abort(new Error("caller cancelled"));
   await expect(completion).rejects.toThrow("caller cancelled");
   expect(backoffAttempts).toBe(1);
+});
+
+test("AnthropicMessagesClient sends the configured output limit and defaults to 4096", async () => {
+  const bodies: Array<{ max_tokens: number }> = [];
+  const fetchStub: typeof fetch = async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ content: [{ type: "text", text: "Done" }] }), { status: 200 });
+  };
+  const request = {
+    model: { provider: "anthropic" as const, name: "claude-sonnet-4-6" },
+    system: "",
+    prompt: "user prompt"
+  };
+
+  await new AnthropicMessagesClient({ apiKey: "test-key", fetch: fetchStub }).complete(request);
+  await new AnthropicMessagesClient({
+    apiKey: "test-key",
+    fetch: fetchStub,
+    ...anthropicClientLimits({ model_limits: { max_output_tokens: 16_000 } })
+  }).complete(request);
+
+  expect(bodies.map((body) => body.max_tokens)).toEqual([4096, 16_000]);
+});
+
+test("anthropicClientLimits converts the configured timeout to milliseconds and leaves unset limits out", () => {
+  expect(anthropicClientLimits({})).toEqual({});
+  expect(anthropicClientLimits({ model_limits: { request_timeout_seconds: 300 } })).toEqual({ timeoutMs: 300_000 });
+});
+
+test("AnthropicMessagesClient names the config field when the response was cut off at the output limit", async () => {
+  const fetchStub: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({ content: [{ type: "text", text: '{"output_files": [' }], stop_reason: "max_tokens" }),
+      {
+        status: 200
+      }
+    );
+
+  await expect(
+    new AnthropicMessagesClient({ apiKey: "test-key", fetch: fetchStub, maxTokens: 512 }).complete({
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      system: "",
+      prompt: "user prompt",
+      phase: "producer"
+    })
+  ).rejects.toThrow(
+    "Anthropic response for producer was cut off at the 512 output token limit. Raise model_limits.max_output_tokens in config.json."
+  );
 });

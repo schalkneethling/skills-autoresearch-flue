@@ -152,7 +152,8 @@ Important fields:
 - `target_score`: normalized score required to stop early.
 - `max_iterations`: maximum candidate-improvement attempts.
 - `max_concurrency`: maximum eval cases to run at the same time. This changes parallelism, not the total number of planned calls.
-- `budget_usd`: optional observed-cost cap. When provider usage and known pricing are available, the harness stops before starting more model calls once observed cost reaches this amount.
+- `budget_usd`: optional observed-cost cap. The harness stops before starting more model calls once observed cost reaches this amount. A run refuses to start when it cannot price a model it would call; see [Cost Preview And Budget](#cost-preview-and-budget).
+- `model_limits`: optional limits for the direct Anthropic client (`--model-client anthropic`). `max_output_tokens` (default 4096) is the most output tokens one response may use; `request_timeout_seconds` (default 60) is how long one request may take. Raise both when a producer writes large files: a response that hits the token limit stops the run with an error that names this field. Flue runs ignore `model_limits`, because Flue takes each model's output limit from its own model registry.
 - `verifier`: optional deterministic check that runs on every eval's producer output and can cap its score. See [Verifier](#verifier).
 - `models.producer`: model that produces eval outputs. The default config uses a cheaper/smaller model here.
 - `models.judge`: model that scores producer outputs. The default config uses a stronger model here.
@@ -241,7 +242,7 @@ Set `budget_usd` in `config.json` to cap observed spend for repeated runs, or pa
 varlock run -- pnpm run autoresearch -- research --project path/to/my-autoresearch-project --budget-usd 0.5
 ```
 
-The cap is based on observed provider usage. Flue 2 agents attach final usage and model-registry-derived cost through response-finish metadata, which feeds the current autoresearch and determinization accounting. Direct Anthropic runs can also include token usage and a narrow known-price estimate for the committed Claude 4.5/4.6 Haiku and Sonnet configs. Dollar-cost caps only take effect where the corresponding flow records cost data. Treat any dollar value as a guardrail, not an invoice: provider pricing, long-context pricing, regional routing, caching, batch discounts, and account-specific terms can change the actual bill.
+The cap is based on observed provider usage. Flue 2 agents attach final usage and model-registry-derived cost through response-finish metadata, which feeds the current autoresearch and determinization accounting. Direct Anthropic runs can also include token usage and a narrow known-price estimate for the committed Claude 4.5/4.6 Haiku and Sonnet configs. A cap only works when every call records a cost, so the harness refuses a capped run that could not. With the direct Anthropic client, a run with a budget fails before its first model call when the producer, judge, or researcher model has no entry in the harness pricing table (`packages/skills-autoresearch/src/pricing.ts`); the error names the role and model. With Flue, the harness cannot know in advance whether Flue's registry prices a model, so the run stops after the first call for which Flue reports token usage but no cost. In both cases, remove the budget to run uncapped. Treat any dollar value as a guardrail, not an invoice: provider pricing, long-context pricing, regional routing, caching, batch discounts, and account-specific terms can change the actual bill.
 
 Each successful run writes:
 

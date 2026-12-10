@@ -25,6 +25,7 @@ import {
   ModelProduceResponse,
   ModelProduceResponseSchema,
   OutputFile,
+  ProjectConfig,
   ResourceDecision,
   ResourcePlacement,
   SkillResearchPatch,
@@ -71,6 +72,20 @@ export interface AnthropicMessagesClientOptions {
   maxAttempts?: number;
 }
 
+export const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+
+/** Translates `model_limits` from config.json into options for the direct Anthropic client. */
+export function anthropicClientLimits(
+  config: Pick<ProjectConfig, "model_limits">
+): Pick<AnthropicMessagesClientOptions, "maxTokens" | "timeoutMs"> {
+  const limits = config.model_limits;
+  return {
+    ...(limits?.max_output_tokens !== undefined && { maxTokens: limits.max_output_tokens }),
+    ...(limits?.request_timeout_seconds !== undefined && { timeoutMs: limits.request_timeout_seconds * 1000 })
+  };
+}
+
 export class AnthropicMessagesClient implements ModelClient {
   readonly #apiKey: string;
   readonly #version: string;
@@ -86,9 +101,9 @@ export class AnthropicMessagesClient implements ModelClient {
     }
     this.#apiKey = apiKey;
     this.#version = options.version ?? "2023-06-01";
-    this.#maxTokens = options.maxTokens ?? 4096;
+    this.#maxTokens = options.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     this.#fetch = options.fetch ?? fetch;
-    this.#timeoutMs = options.timeoutMs ?? 60_000;
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.#maxAttempts = options.maxAttempts ?? 3;
   }
 
@@ -144,6 +159,7 @@ export class AnthropicMessagesClient implements ModelClient {
 
     const body = (await response.json()) as {
       content?: Array<{ type?: string; text?: string }>;
+      stop_reason?: string;
       usage?: {
         input_tokens?: number;
         output_tokens?: number;
@@ -155,6 +171,13 @@ export class AnthropicMessagesClient implements ModelClient {
       ?.filter((item) => item.type === "text" && typeof item.text === "string")
       .map((item) => item.text)
       .join("\n");
+    if (body.stop_reason === "max_tokens") {
+      // A cut-off response is incomplete JSON. Say so here, instead of failing later with a parse error.
+      throw new Error(
+        `Anthropic response for ${request.phase ?? "model request"} was cut off at the ${this.#maxTokens} ` +
+          "output token limit. Raise model_limits.max_output_tokens in config.json."
+      );
+    }
     if (!text) {
       throw new Error("Anthropic response did not include text content");
     }

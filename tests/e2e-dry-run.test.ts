@@ -291,3 +291,51 @@ test("research refuses a seed skill that contains a symlink before the researche
   expect(client.requests).toHaveLength(2);
   await expect(stat(join(root, "workspace", "iterations", "1", "skill"))).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+test("a budget with a model the harness cannot price fails before any model call", async () => {
+  const root = await tempProject();
+  await writeFixture(
+    root,
+    {
+      ...syntheticConfig,
+      budget_usd: 1,
+      models: { judge: { provider: "anthropic", name: "claude-unpriced-test-model" } }
+    },
+    syntheticEvals
+  );
+  const client = new QueueModelClient([]);
+
+  await expect(orchestrateBaseline({ projectRoot: root, agent: new ModelEvalAgent(client) })).rejects.toThrow(
+    "Cannot enforce the $1.00 budget: the harness has no price for judge (anthropic/claude-unpriced-test-model)"
+  );
+  expect(client.requests).toEqual([]);
+  await expect(stat(join(root, "workspace"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("an unpriced model is allowed without a budget, and when the runtime reports cost itself", async () => {
+  const config = {
+    ...syntheticConfig,
+    model: { provider: "anthropic" as const, name: "claude-unpriced-test-model" }
+  };
+  const evalCase = syntheticEvals.evals[0];
+  const responses = (): ModelCompletion[] => [
+    { text: JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Summary.\n" }] }) },
+    { text: JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", 0.4)) }
+  ];
+
+  const noBudgetRoot = await tempProject();
+  await writeFixture(noBudgetRoot, config, syntheticEvals);
+  await expect(
+    orchestrateBaseline({ projectRoot: noBudgetRoot, agent: new ModelEvalAgent(new QueueModelClient(responses())) })
+  ).resolves.toMatchObject({ baselineScores: [{ total_score: 0.4 }] });
+
+  const providerCostRoot = await tempProject();
+  await writeFixture(providerCostRoot, { ...config, budget_usd: 1 }, syntheticEvals);
+  await expect(
+    orchestrateBaseline({
+      projectRoot: providerCostRoot,
+      costSource: "provider-reported",
+      agent: new ModelEvalAgent(new QueueModelClient(responses()))
+    })
+  ).resolves.toMatchObject({ baselineScores: [{ total_score: 0.4 }] });
+});

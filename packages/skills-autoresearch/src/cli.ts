@@ -3,7 +3,8 @@ import { parseArgs } from "node:util";
 import { FileScoreAgent, SnapshotResearcher } from "./adapters.js";
 import { formatCallCounts } from "./cost.js";
 import { createLogger, Logger, LogLevel } from "./logger.js";
-import { AnthropicMessagesClient, ModelEvalAgent, ModelSkillResearcher } from "./model-agent.js";
+import { AnthropicMessagesClient, anthropicClientLimits, ModelEvalAgent, ModelSkillResearcher } from "./model-agent.js";
+import { loadProject } from "./project.js";
 import { orchestrateBaseline, OrchestrateOptions, RunEvent } from "./orchestrator.js";
 import { createRunLog } from "./run-log.js";
 import { normalizeRunOptions, parseBudgetUsd, RunOptions } from "./run-options.js";
@@ -153,7 +154,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 
   try {
-    const modelClient = cli.modelClient === "anthropic" ? new AnthropicMessagesClient() : undefined;
+    // The client is built before the run loads the project, so read the configured limits here.
+    const modelClient =
+      cli.modelClient === "anthropic"
+        ? new AnthropicMessagesClient(anthropicClientLimits((await loadProject(cli.projectRoot)).config))
+        : undefined;
     const options: OrchestrateOptions = {
       projectRoot: cli.projectRoot,
       withBaseline: cli.withBaseline,
@@ -165,6 +170,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       guidanceSkillDir: cli.guidanceSkillDir,
       budgetUsd: cli.budgetUsd,
       modelBacked: Boolean(modelClient),
+      costSource: "pricing-table",
       onEvent: (event) => {
         runLog?.append("run-event", event);
         if (!cli.json) {

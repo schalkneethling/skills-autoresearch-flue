@@ -3,7 +3,14 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
 import { importBaselineArtefacts } from "./baseline.js";
-import { createModelCallPreview, ModelRunCostSummary, ModelRunCostTracker, persistCostSummary } from "./cost.js";
+import {
+  assertBudgetIsEnforceable,
+  CostSource,
+  createModelCallPreview,
+  ModelRunCostSummary,
+  ModelRunCostTracker,
+  persistCostSummary
+} from "./cost.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { loadProject, ProjectInputs, trackForEval } from "./project.js";
 import { assertNoSymlinksInSkill } from "./skill-snapshot.js";
@@ -131,6 +138,8 @@ export interface OrchestrateOptions extends Partial<RunOptions> {
   agent?: EvalAgent;
   researcher?: SkillResearcher;
   modelBacked?: boolean;
+  /** How call costs are obtained. Defaults to the harness pricing table. */
+  costSource?: CostSource;
   onEvent?: (event: RunEvent) => void;
 }
 
@@ -141,14 +150,14 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   const project = await loadProject(runOptions.projectRoot);
   emit({ type: "project-loaded", root: project.root });
   validateConfiguredFlueRoles(project.config, await loadAvailableFlueRoles(project.root));
-  const costTracker = new ModelRunCostTracker(
-    createModelCallPreview(project, {
-      withBaseline: runOptions.withBaseline,
-      runResearch: runOptions.runResearch,
-      modelBacked: options.modelBacked
-    }),
-    runOptions.budgetUsd ?? project.config.budget_usd
-  );
+  const budgetUsd = runOptions.budgetUsd ?? project.config.budget_usd;
+  const planned = createModelCallPreview(project, {
+    withBaseline: runOptions.withBaseline,
+    runResearch: runOptions.runResearch,
+    modelBacked: options.modelBacked
+  });
+  assertBudgetIsEnforceable(project, planned, budgetUsd, options.costSource ?? "pricing-table");
+  const costTracker = new ModelRunCostTracker(planned, budgetUsd);
   emit({ type: "cost-preview", summary: costTracker.summary() });
 
   if (runOptions.withCleanup) {

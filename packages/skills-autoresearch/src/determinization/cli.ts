@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createLogger } from "../logger.js";
-import { AnthropicMessagesClient } from "../model-agent.js";
+import { AnthropicMessagesClient, anthropicClientLimits } from "../model-agent.js";
+import { loadProject } from "../project.js";
 import { resumeDeterminizationReport, runDeterminizationReport } from "./run.js";
 import { DirectModelDeterminizationTransport, StaticDeterminizationTransport } from "./transport.js";
 
@@ -65,7 +66,11 @@ export async function runDeterminizationCli(argv: string[]): Promise<void> {
     ? new StaticDeterminizationTransport(await readRecordedResponse(parsed.values["response-file"]))
     : parsed.values.resume
       ? undefined
-      : new DirectModelDeterminizationTransport(new AnthropicMessagesClient());
+      : new DirectModelDeterminizationTransport(
+          new AnthropicMessagesClient(
+            anthropicClientLimits((await loadProject(resolve(parsed.values.project ?? process.cwd()))).config)
+          )
+        );
   const logger = createLogger();
   if (!parsed.values.json) {
     const plannedCalls = transport?.makesModelCall ? 1 : 0;
