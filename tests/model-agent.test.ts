@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AnthropicMessagesClient,
@@ -702,4 +702,58 @@ test("AnthropicMessagesClient retries rate limits and aborts a timed-out attempt
   controller.abort(new Error("caller cancelled"));
   await expect(completion).rejects.toThrow("caller cancelled");
   expect(backoffAttempts).toBe(1);
+});
+
+test("buildProduceModelRequest stops on a symlink in a mounted directory instead of leaving the file out", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  await writeFile(join(root, "outside.md"), "Shared style guide.\n");
+  await mkdir(join(root, "reference", "guides"), { recursive: true });
+  await symlink(join(root, "outside.md"), join(root, "reference", "guides", "style.md"));
+
+  const evalCase = syntheticEvals.evals[0];
+  await expect(
+    buildProduceModelRequest({
+      evalCase,
+      track: trackForEval(syntheticConfig, evalCase.eval_type),
+      role: "task-producer",
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      sandbox: createEvalSandbox({
+        evalId: evalCase.id,
+        inputDir: join(root, "input"),
+        referenceDir: join(root, "reference"),
+        evalsDir: join(root, "evals"),
+        outputDir: join(root, "out")
+      })
+    })
+  ).rejects.toThrow(/Mounted directory must not contain a symlink: reference[/\\]guides[/\\]style\.md/u);
+});
+
+test("buildResearchModelRequest stops on a symlinked directory in the guidance skill", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const project = await loadProject(root);
+  const previousSkillDir = join(root, "previous-skill");
+  const guidanceSkillDir = join(root, "guidance-skill");
+  await mkdir(previousSkillDir, { recursive: true });
+  await mkdir(guidanceSkillDir, { recursive: true });
+  await writeFile(join(previousSkillDir, "SKILL.md"), "# Candidate\n");
+  await writeFile(join(guidanceSkillDir, "SKILL.md"), "# Guidance\n");
+  await symlink(join(root, "reference"), join(guidanceSkillDir, "linked-references"));
+
+  await expect(
+    buildResearchModelRequest({
+      project,
+      iteration: 1,
+      previousSkillDir,
+      candidateSkillDir: join(root, "candidate-1"),
+      guidanceSkillDir,
+      baselineScores: [],
+      previousScores: [],
+      previousAggregate: {
+        tracks: [],
+        overall: { score: 0, maxScore: 1, normalizedScore: 0, evalCount: 0 }
+      }
+    })
+  ).rejects.toThrow(/Mounted directory must not contain a symlink: seed-reference[/\\]linked-references/u);
 });

@@ -281,6 +281,8 @@ The harness refuses a link instead of copying it because a snapshot is the recor
 
 The skill directory itself may be a symbolic link. The harness resolves it and snapshots the real files. To fix a rejected skill, replace each link inside it with a copy of the file or directory it points to.
 
+The same rule covers every directory the harness reads into a prompt: an eval's input files, `reference/`, `evals/`, the guidance skill, and the producer's output. A link in one of them stops the run with `Mounted directory must not contain a symlink: <path>`. The path is relative to the prompt workspace, so `reference/guide.md` is a link in the project's `reference/` directory and `seed-reference/...` is a link in the guidance skill. The harness stops instead of skipping the link, because a skipped file would be missing from the prompt with nothing to say so.
+
 ## Seed-As-Reference Research
 
 Use this workflow when you want to test whether the producer needs any skill guidance at all, then let the researcher selectively pull from an existing seed skill only if the baseline falls short.
