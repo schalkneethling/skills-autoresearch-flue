@@ -3,6 +3,7 @@ import { ModelRunCostTracker } from "./cost.js";
 import { resolveModel } from "./model.js";
 import { trackForEval } from "./project.js";
 import { createEvalSandbox, EvalSandbox } from "./sandbox.js";
+import { validateEvalScore } from "./score.js";
 import { EvalCase, EvalScore, ModelConfig, OutputFile, ProjectConfig, RoleModels, Track } from "./schemas.js";
 
 export interface EvalRunRequest {
@@ -37,7 +38,17 @@ export interface EvalAgent {
 }
 
 export async function runEval(request: EvalRunRequest, agent: EvalAgent): Promise<EvalScore> {
-  return agent.run(createEvalAgentRequest(request));
+  const agentRequest = createEvalAgentRequest(request);
+  return checkedScore(await agent.run(agentRequest), agentRequest);
+}
+
+/**
+ * Every score an agent returns is checked here, whichever agent produced it,
+ * before the orchestrator persists or aggregates it.
+ */
+function checkedScore(score: EvalScore, request: EvalAgentRequest): EvalScore {
+  validateEvalScore(score, request.evalCase, request.track, `Score for eval "${request.evalCase.id}"`);
+  return score;
 }
 
 export async function judgeEval(
@@ -51,7 +62,8 @@ export async function judgeEval(
         "Use a model-backed agent that supports judge-only resume."
     );
   }
-  return agent.judge(createEvalAgentRequest(request), outputFiles);
+  const agentRequest = createEvalAgentRequest(request);
+  return checkedScore(await agent.judge(agentRequest, outputFiles), agentRequest);
 }
 
 function createEvalAgentRequest(request: EvalRunRequest): EvalAgentRequest {

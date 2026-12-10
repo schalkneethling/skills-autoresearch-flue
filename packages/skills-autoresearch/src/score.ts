@@ -16,20 +16,78 @@ export function parseEvalScore(response: string, evalCase: EvalCase, track: Trac
   return score;
 }
 
-export function validateEvalScore(score: EvalScore, evalCase: EvalCase, track: Track): void {
-  const knownDimensions = new Set(evalCase.scoring_dimensions.map((dimension) => dimension.id));
-  const unknown = score.dimensions.filter((dimension) => !knownDimensions.has(dimension.id));
+/** Absorbs floating-point noise when adding decimal dimension scores such as 0.1 + 0.2. */
+const SCORE_TOLERANCE = 1e-9;
 
+export function scoresDiffer(left: number, right: number): boolean {
+  return Math.abs(left - right) > SCORE_TOLERANCE;
+}
+
+/**
+ * Checks that a score describes the configured eval and that its numbers agree
+ * with each other. Fresh judge responses, file-backed scores, and artifacts
+ * reused on resume all pass through here, so a score that a fresh run accepts
+ * is one that resume accepts too.
+ *
+ * `subject` names what is being checked in error messages, for example
+ * "Judge score" or a score file path.
+ */
+export function validateEvalScore(score: EvalScore, evalCase: EvalCase, track: Track, subject = "Judge score"): void {
   if (score.eval_id !== evalCase.id) {
-    throw new Error(`Judge score eval_id "${score.eval_id}" does not match "${evalCase.id}"`);
+    throw new Error(`${subject} has eval_id "${score.eval_id}", expected "${evalCase.id}"`);
   }
   if (score.eval_type !== evalCase.eval_type) {
-    throw new Error(`Judge score eval_type "${score.eval_type}" does not match "${evalCase.eval_type}"`);
+    throw new Error(`${subject} has eval_type "${score.eval_type}", expected "${evalCase.eval_type}"`);
   }
   if (score.track_id !== track.id) {
-    throw new Error(`Judge score track_id "${score.track_id}" does not match "${track.id}"`);
+    throw new Error(`${subject} has track_id "${score.track_id}", expected "${track.id}"`);
   }
+
+  const configuredById = new Map(evalCase.scoring_dimensions.map((dimension) => [dimension.id, dimension]));
+  const unknown = score.dimensions.filter((dimension) => !configuredById.has(dimension.id));
   if (unknown.length > 0) {
-    throw new Error(`Judge score included unknown dimensions: ${unknown.map((dimension) => dimension.id).join(", ")}`);
+    throw new Error(`${subject} has unknown dimensions: ${unknown.map((dimension) => dimension.id).join(", ")}`);
+  }
+
+  const counts = new Map<string, number>();
+  for (const dimension of score.dimensions) {
+    counts.set(dimension.id, (counts.get(dimension.id) ?? 0) + 1);
+  }
+  const duplicates = [...counts].filter(([, count]) => count > 1).map(([id]) => id);
+  if (duplicates.length > 0) {
+    throw new Error(`${subject} has duplicate dimensions: ${duplicates.join(", ")}`);
+  }
+
+  const missing = evalCase.scoring_dimensions.filter((dimension) => !counts.has(dimension.id));
+  if (missing.length > 0) {
+    throw new Error(`${subject} is missing dimensions: ${missing.map((dimension) => dimension.id).join(", ")}`);
+  }
+
+  for (const dimension of score.dimensions) {
+    const configured = configuredById.get(dimension.id);
+    if (configured && dimension.max_score !== configured.max_score) {
+      throw new Error(
+        `${subject} dimension "${dimension.id}" has max_score ${dimension.max_score}, expected ${configured.max_score}`
+      );
+    }
+    if (dimension.score > dimension.max_score) {
+      throw new Error(
+        `${subject} dimension "${dimension.id}" has score ${dimension.score}, above its max_score ${dimension.max_score}`
+      );
+    }
+  }
+
+  const configuredMax = evalCase.scoring_dimensions.reduce((sum, dimension) => sum + dimension.max_score, 0);
+  if (scoresDiffer(score.max_score, configuredMax)) {
+    throw new Error(
+      `${subject} has max_score ${score.max_score}, expected ${configuredMax} (the sum of the configured dimensions)`
+    );
+  }
+
+  const dimensionTotal = score.dimensions.reduce((sum, dimension) => sum + dimension.score, 0);
+  if (scoresDiffer(score.total_score, dimensionTotal)) {
+    throw new Error(
+      `${subject} has total_score ${score.total_score}, but its dimension scores add up to ${dimensionTotal}`
+    );
   }
 }

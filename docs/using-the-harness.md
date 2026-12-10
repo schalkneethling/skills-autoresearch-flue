@@ -610,6 +610,12 @@ When research proceeds, the run stops when either:
 - `target_score` is reached without any eval case regressing below its baseline `total_score`, or
 - `max_iterations` is exhausted.
 
+The run reports the highest-scoring iteration as the best skill, counting only iterations in which no eval scored below its baseline `total_score`. When every iteration regressed at least one eval, the run reports no best skill and its final score is the baseline score. Each iteration's regressions are listed in the run result.
+
+### Score checks
+
+The harness rejects a score before persisting it when its numbers disagree. A score must name the configured eval, eval type and track; carry each configured scoring dimension exactly once with the configured `max_score`; keep each dimension's `score` at or below its `max_score`; have a `max_score` equal to the sum of the configured dimensions; and have a `total_score` equal to the sum of its dimension scores. The same checks apply to a fresh judge response, a file-backed score, and a score reused by `--resume`. A hand-assembled baseline imported with `smoke` or `research` is not checked this way, because legacy baselines use a different scoring shape.
+
 ## Inspect Results
 
 After a successful run, inspect the `workspace/` directory inside your autoresearch project root, not the Flue `.flue/` workspace directory:

@@ -92,6 +92,8 @@ export interface IterationResult {
   skillDir: string;
   scores: EvalScore[];
   aggregate: AggregateReport;
+  /** Evals whose total score fell below the baseline. A non-empty list keeps the iteration from being selected as best. */
+  regressions: ScoreRegression[];
 }
 
 export interface OrchestratorResult {
@@ -544,15 +546,19 @@ async function runResearchIterations(
     } else {
       await persistAggregate(summaryPath, aggregate);
     }
-    const result = { iteration, skillDir: candidateSkillDir, scores, aggregate };
+    const regressions = findScoreRegressions(baselineScores, scores);
+    const result = { iteration, skillDir: candidateSkillDir, scores, aggregate, regressions };
     iterations.push(result);
     emit({ type: "iteration-scored", iteration, scores: scores.length, aggregate });
 
-    if (!bestIteration || aggregate.overall.normalizedScore > bestIteration.aggregate.overall.normalizedScore) {
+    // An iteration that made any eval worse than the baseline is not an improvement, whatever its aggregate.
+    if (
+      regressions.length === 0 &&
+      (!bestIteration || aggregate.overall.normalizedScore > bestIteration.aggregate.overall.normalizedScore)
+    ) {
       bestIteration = result;
     }
     if (aggregate.overall.normalizedScore >= project.config.target_score) {
-      const regressions = findScoreRegressions(baselineScores, scores);
       if (regressions.length > 0) {
         emit({
           type: "target-score-blocked-by-regression",
