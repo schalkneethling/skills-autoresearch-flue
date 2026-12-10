@@ -39,7 +39,7 @@ For example, a dedicated repository such as [`skills-autoresearch-security/`](ht
 - **Project root**: the repository or directory that contains the autoresearch project files for one improvement effort.
 - **Seed skill**: the starting skill that the researcher reads and improves. It is usually a directory that contains a `SKILL.md` file plus any supporting files the skill needs. The harness copies or patches from this starting point to produce candidate skill versions during a run.
 - **Candidate skill**: an improved version of the seed skill produced by a research iteration. Producer evals run against this candidate, and judge evals score the producer output.
-- **Track**: a configured eval path for one skill responsibility, such as release summarization or security auditing. A project can define multiple tracks, but the current alpha run improves one seed skill at a time.
+- **Track**: a configured eval path for one skill responsibility, such as release summarization or security auditing. A track ties an `eval_type` to a producer role. A project can define multiple tracks, but every track is evaluated against the same candidate skill, because a run improves one skill.
 - **Baseline**: previously generated or imported eval output and scores used as the comparison point before researching improvements.
 
 ## Project Layout
@@ -168,7 +168,9 @@ Every configured role label needs a Markdown file with the same name in `roles/`
 
 The role files are application-level prompt context; they do not register Flue agents and cannot replace an agent's base instructions. Runtime behavior comes from the addressable producer, judge, researcher, and determinizer functions in `packages/skills-autoresearch/src/flue-agents.ts`.
 
-For a multi-skill project, use one track per skill or skill responsibility. For example, a security project might have an `audit` track that targets `skills/security-audit` and an `authoring` track that targets `skills/secure-authoring`.
+Use one track per responsibility of the skill under research. For example, a security skill might have an `audit` track and an `authoring` track, each with its own evals and producer role.
+
+A track's `target_skill` is only a label. The harness prints it in the producer prompt (`Target skill: <label>`) and in score reports; it never reads it as a path and it does not choose which skill is mounted. Every track in a run gets the same candidate skill, which starts from `origin_skill` or `--seed-skill`. To improve several skill directories, create one autoresearch project, or one run with its own `--seed-skill`, per directory.
 
 The optional `models.determinizer` entry selects the model used by `determinize report`. When it is absent, the command falls back to `models.researcher`, then the top-level `model`, and finally `anthropic/claude-sonnet-4-6`.
 
@@ -302,10 +304,10 @@ With this shape:
 - Baseline generation still runs with no mounted skill.
 - If the baseline reaches `target_score`, research stops before creating an iteration.
 - If research runs, iteration 1 starts from `workspace/empty-skill`.
-- The seed skill remains available to the researcher as immutable reference material.
+- The researcher sees only an index of the seed skill: each file's path followed by up to eight of its Markdown headings. It does not see the file contents, so it writes the candidate skill itself and uses the index as an outline of what the seed covers. The harness never changes the seed skill.
 - Later iterations continue from the previous candidate skill, not from the seed skill.
 
-Model-backed research writes `workspace/guidance-ledger.json` when the researcher reports seed/reference guidance decisions. Research prompts include the guidance ledger and a compact seed/reference index, and instruct the researcher to consult exact seed/reference content only when the latest failures justify it. This keeps seed-as-reference runs closer to progressive disclosure instead of encouraging wholesale reconstruction of the reference skill.
+Model-backed research writes `workspace/guidance-ledger.json` when the researcher reports seed/reference guidance decisions. Research prompts include the guidance ledger and that index of seed paths and headings. This keeps seed-as-reference runs closer to progressive disclosure instead of encouraging wholesale reconstruction of the reference skill.
 
 Set `guidance_skill` only when the guidance source should differ from the starting skill. For example, `origin_skill` can point at a minimal house-style skill that should be copied into the first candidate, while `guidance_skill` points at a larger reference skill that should be consulted selectively. In the empty-start workflow, `origin_skill` can remain the default seed reference, while `guidance_skill` can point at a distilled or alternate guidance source for that run.
 
@@ -420,7 +422,7 @@ The current alpha eval path still serializes all text candidate-skill files into
 
 Changed JavaScript, TypeScript, shell, and Python files under `scripts/` receive a focused syntax check after the researcher patch is applied. `RESEARCH.md` records the validator and whether validation passed or failed. Validator executables are fixed by the harness, and candidate paths are passed as literal arguments without a shell. For another script type, or when a validator executable is unavailable, it records an explicit skipped result. These checks validate syntax, not full behavior; producer evals remain responsible for demonstrating that the candidate works.
 
-For Flue-backed runs, the application builds a small generated workspace containing only the files for each phase. These workspaces are written under `workspace/.phase-workspaces/` or the eval output directory's `.phase-workspaces/` folder and are also recorded in transcripts as `workspaceDir`. Flue agents deliberately declare no sandbox: bounded selected inputs are serialized into prompts, and application code alone applies schema-validated outputs. The judge context contains only the rubric, reference material, and producer output; it excludes the candidate skill and producer request.
+For Flue-backed runs, the application builds a small generated workspace containing only the files for each phase. These workspaces are written under `workspace/.phase-workspaces/` or the eval output directory's `.phase-workspaces/` folder and are also recorded in transcripts as `workspaceDir`. Flue agents deliberately declare no sandbox: bounded selected inputs are serialized into prompts, and application code alone applies schema-validated outputs. The judge context contains the eval case JSON (its `id`, `eval_type`, `title`, `input`, `expectations`, and `scoring_dimensions`, so the judge reads the same task description the producer got), the rubric, reference material, the producer output, and, when the eval declares `input_files`, those input files. It excludes the candidate skill and the full producer prompt.
 
 The judge should not score skill instructions directly.
 
