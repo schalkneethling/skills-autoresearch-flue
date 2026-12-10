@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   ModelClient,
@@ -260,4 +260,34 @@ test("a generated baseline writes its summary and imports cleanly on the next ru
   expect(summary).toEqual(generated.aggregate);
   expect(imported.baselineScores).toEqual(generated.baselineScores);
   expect(client.requests).toHaveLength(2);
+});
+
+test("research refuses a seed skill that contains a symlink before the researcher runs", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, target_score: 0.8, max_iterations: 1 }, syntheticEvals);
+  const seedSkillDir = join(root, "seed-skill");
+  await mkdir(seedSkillDir, { recursive: true });
+  await writeFile(join(seedSkillDir, "SKILL.md"), "# Release Summary\n");
+  await writeFile(join(root, "outside.md"), "Outside the skill.\n");
+  await symlink(join(root, "outside.md"), join(seedSkillDir, "linked.md"));
+
+  const evalCase = syntheticEvals.evals[0];
+  const client = new QueueModelClient([
+    JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Baseline summary.\n" }] }),
+    JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", 0.4))
+  ]);
+
+  await expect(
+    orchestrateBaseline({
+      projectRoot: root,
+      agent: new ModelEvalAgent(client),
+      researcher: new ModelSkillResearcher(client),
+      runResearch: true,
+      seedSkillDir
+    })
+  ).rejects.toThrow(/Skill directory must not contain a symlink: .*linked\.md/u);
+
+  // Only the baseline producer and judge ran: the researcher was never called.
+  expect(client.requests).toHaveLength(2);
+  await expect(stat(join(root, "workspace", "iterations", "1", "skill"))).rejects.toMatchObject({ code: "ENOENT" });
 });

@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
@@ -6,6 +6,7 @@ import { importBaselineArtefacts } from "./baseline.js";
 import { createModelCallPreview, ModelRunCostSummary, ModelRunCostTracker, persistCostSummary } from "./cost.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { loadProject, ProjectInputs, trackForEval } from "./project.js";
+import { assertNoSymlinksInSkill } from "./skill-snapshot.js";
 import { GENERATED_RESEARCH_ARTIFACTS, projectLayout } from "./project-layout.js";
 import { normalizeRunOptions, RunOptions } from "./run-options.js";
 import {
@@ -437,6 +438,10 @@ async function runResearchIterations(
 ): Promise<{ iterations: IterationResult[]; bestIteration?: IterationResult }> {
   const agent = options.agent;
   const seedSkillDir = await resolveSeedSkillDir(project, options.seedSkillDir);
+  if ((project.config.research_start ?? "seed") !== "empty") {
+    // The seed becomes the first candidate snapshot. Refuse it here, before the researcher is paid for.
+    await assertNoSymlinksInSkill(seedSkillDir);
+  }
   const guidanceSkillDir = await resolveGuidanceSkillDir(project, options.guidanceSkillDir, seedSkillDir);
   const layout = projectLayout(project.root);
   const guidanceLedgerPath = guidanceSkillDir ? layout.guidanceLedgerPath : undefined;
@@ -975,12 +980,4 @@ async function persistGeneratedBaselineSummary(baselineDir: string, aggregate: A
 
 export async function persistAggregate(path: string, aggregate: AggregateReport): Promise<void> {
   await writeFile(path, `${JSON.stringify(aggregate, null, 2)}\n`, { flag: "wx" });
-}
-
-export async function copySkillSnapshot(from: string, to: string): Promise<void> {
-  await cp(from, to, {
-    recursive: true,
-    errorOnExist: true,
-    force: false
-  });
 }

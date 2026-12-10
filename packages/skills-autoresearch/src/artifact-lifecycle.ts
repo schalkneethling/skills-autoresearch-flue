@@ -1,6 +1,7 @@
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { GENERATED_SKILL_FILES } from "./project-layout.js";
+import { copySkillSnapshot } from "./skill-snapshot.js";
 import type { ModelRequest, ScriptValidationResult } from "./model-agent.js";
 import type { SkillResearchRequest } from "./orchestrator.js";
 import type { SkillResearchPatch } from "./schemas.js";
@@ -31,7 +32,7 @@ export async function persistResearchArtifact(
   const label = `research iteration ${request.iteration} at ${request.candidateSkillDir}`;
   await withArtifactStage(`${label}: validate patch`, () => operations.validatePatch(request.candidateSkillDir, patch));
   await withArtifactStage(`${label}: copy previous skill`, () =>
-    cp(request.previousSkillDir, request.candidateSkillDir, { recursive: true, errorOnExist: true, force: false })
+    copySkillSnapshot(request.previousSkillDir, request.candidateSkillDir)
   );
   await withArtifactStage(`${label}: remove generated skill files`, () =>
     Promise.all(GENERATED_SKILL_FILES.map((fileName) => rm(join(request.candidateSkillDir, fileName), { force: true })))

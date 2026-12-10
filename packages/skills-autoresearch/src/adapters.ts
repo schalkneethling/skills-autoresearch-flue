@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { copySkillSnapshot, SkillResearcher } from "./orchestrator.js";
+import { SkillResearcher } from "./orchestrator.js";
+import { copySkillSnapshot } from "./skill-snapshot.js";
 import { createResearchSnapshotManifest } from "./resume.js";
 import { EvalAgent, EvalAgentRequest } from "./runner.js";
 import { EvalScore, EvalScoreSchema, parseWithSchema } from "./schemas.js";

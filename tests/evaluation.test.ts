@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { evaluateSkill } from "../packages/skills-autoresearch/src/evaluation.js";
 import {
@@ -155,4 +155,41 @@ test("evaluateSkill rejects an empty skill directory instead of scoring origin_s
     /--skill must not be empty/u
   );
   expect(client.requests).toHaveLength(0);
+});
+
+test("evaluateSkill rejects a skill that contains a symlink and leaves the label free", async () => {
+  const { root, skillDir } = await projectWithSkill();
+  const outside = join(root, "outside.md");
+  await writeFile(outside, "Outside the skill.\n");
+  await mkdir(join(skillDir, "references"));
+  await symlink(outside, join(skillDir, "references", "linked.md"));
+  const client = new QueueModelClient([]);
+
+  await expect(evaluateSkill({ projectRoot: root, agent: new ModelEvalAgent(client) })).rejects.toThrow(
+    /must not contain a symlink: .*references.*linked\.md/u
+  );
+  expect(client.requests).toHaveLength(0);
+  await expect(stat(join(root, "workspace", "evaluations", "seed-skill"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("evaluateSkill rejects a linked directory without walking into it", async () => {
+  const { root, skillDir } = await projectWithSkill();
+  await symlink(root, join(skillDir, "loop"));
+
+  await expect(
+    evaluateSkill({ projectRoot: root, agent: new ModelEvalAgent(new QueueModelClient([])) })
+  ).rejects.toThrow(/must not contain a symlink: .*loop/u);
+});
+
+test("evaluateSkill snapshots the real files when the skill directory itself is a link", async () => {
+  const { root, skillDir } = await projectWithSkill();
+  const link = join(root, "linked-skill");
+  await symlink(skillDir, link);
+  const client = new QueueModelClient(producerThenJudge(1));
+
+  const result = await evaluateSkill({ projectRoot: root, skillDir: link, agent: new ModelEvalAgent(client) });
+
+  const snapshot = join(result.evaluationDir, "skill");
+  expect((await lstat(snapshot)).isSymbolicLink()).toBe(false);
+  await expect(readFile(join(snapshot, "SKILL.md"), "utf8")).resolves.toContain("Unchanged guidance marker.");
 });
