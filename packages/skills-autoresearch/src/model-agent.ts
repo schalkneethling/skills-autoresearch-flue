@@ -729,13 +729,26 @@ async function readFilesFromMount(root: string | undefined): Promise<Array<{ pat
   );
 }
 
-async function listTextFiles(root: string): Promise<string[]> {
+/**
+ * Lists the regular files under a mounted directory. A symbolic link stops the
+ * run: `isFile()` and `isDirectory()` are both false for a link, so without
+ * this check the linked file would be left out of the prompt with no message.
+ * The link is not followed, because its target may be outside the project.
+ */
+async function listTextFiles(root: string, mountRoot = root): Promise<string[]> {
   const entries = await readdir(root, { withFileTypes: true });
   const nested = await Promise.all(
     entries.map(async (entry) => {
       const path = join(root, entry.name);
+      if (entry.isSymbolicLink()) {
+        // Reported relative to the mount's parent, e.g. "reference/guide.md", because `path` is inside a temporary copy.
+        throw new Error(
+          `Mounted directory must not contain a symlink: ${relative(dirname(mountRoot), path)}. ` +
+            "Replace the link with a copy of the file or directory it points to."
+        );
+      }
       if (entry.isDirectory()) {
-        return listTextFiles(path);
+        return listTextFiles(path, mountRoot);
       }
       if (entry.isFile() && !isHiddenGeneratedFile(entry.name)) {
         return [path];
