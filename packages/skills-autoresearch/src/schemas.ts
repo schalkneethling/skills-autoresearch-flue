@@ -56,6 +56,13 @@ export const EvalCaseSchema = v.object({
   eval_type: v.pipe(v.string(), v.minLength(1)),
   title: v.pipe(v.string(), v.minLength(1)),
   input: v.optional(v.record(v.string(), v.unknown()), {}),
+  /**
+   * Files under the project's `input/` directory that belong to this eval.
+   * When present, the producer for this eval sees only these files and the
+   * judge sees them too. When absent, the producer sees all of `input/` and
+   * the judge sees none of it, which is how projects worked before this field.
+   */
+  input_files: v.optional(v.array(v.pipe(v.string(), v.minLength(1)))),
   expectations: v.optional(EvalExpectationSchema, {}),
   scoring_dimensions: v.pipe(v.array(ScoreDimensionSchema), v.minLength(1))
 });

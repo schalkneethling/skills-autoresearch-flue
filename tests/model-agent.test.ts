@@ -113,6 +113,66 @@ test("the producer receives skill files only, not the researcher's notes or tran
   });
 });
 
+async function perEvalInputFixture() {
+  const root = await tempProject();
+  const evals = {
+    evals: [
+      { ...syntheticEvals.evals[0], id: "notes-001", input_files: ["notes-001/CHANGELOG.md"] },
+      { ...syntheticEvals.evals[0], id: "notes-002", input_files: ["notes-002/CHANGELOG.md"] },
+      { ...syntheticEvals.evals[0], id: "notes-003" }
+    ]
+  };
+  await writeFixture(root, syntheticConfig, evals);
+  await mkdir(join(root, "input", "notes-001"), { recursive: true });
+  await mkdir(join(root, "input", "notes-002"), { recursive: true });
+  await writeFile(join(root, "input", "notes-001", "CHANGELOG.md"), "FIRST_EVAL_INPUT\n");
+  await writeFile(join(root, "input", "notes-002", "CHANGELOG.md"), "SECOND_EVAL_INPUT\n");
+  const requestFor = (index: number): EvalAgentRequest => {
+    const evalCase = evals.evals[index];
+    return {
+      evalCase,
+      track: trackForEval(syntheticConfig, evalCase.eval_type),
+      role: "task-producer",
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      sandbox: createEvalSandbox({
+        evalId: evalCase.id,
+        inputDir: join(root, "input"),
+        referenceDir: join(root, "reference"),
+        evalsDir: join(root, "evals"),
+        outputDir: join(root, "out")
+      })
+    };
+  };
+  return { requestFor };
+}
+
+test("an eval that declares input files gives the producer and the judge only those files", async () => {
+  const { requestFor } = await perEvalInputFixture();
+
+  const produce = await buildProduceModelRequest(requestFor(0));
+  expect(produce.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(produce.prompt).not.toContain("SECOND_EVAL_INPUT");
+
+  const judge = await buildJudgeModelRequest(requestFor(0), [{ path: "RESULT.md", contents: "Summary\n" }]);
+  expect(judge.prompt).toContain("Input files the producer was given:");
+  expect(judge.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(judge.prompt).not.toContain("SECOND_EVAL_INPUT");
+  expect(judge.prompt).toContain("Available paths: ./evals, ./input, ./reference, ./output.");
+});
+
+test("an eval without declared input files keeps the shared input directory and a judge that does not see it", async () => {
+  const { requestFor } = await perEvalInputFixture();
+
+  const produce = await buildProduceModelRequest(requestFor(2));
+  expect(produce.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(produce.prompt).toContain("SECOND_EVAL_INPUT");
+
+  const judge = await buildJudgeModelRequest(requestFor(2), [{ path: "RESULT.md", contents: "Summary\n" }]);
+  expect(judge.prompt).not.toContain("Input files the producer was given:");
+  expect(judge.prompt).not.toContain("FIRST_EVAL_INPUT");
+  expect(judge.prompt).toContain("Available paths: ./evals, ./reference, ./output.");
+});
+
 test("the producer prompt withholds grading criteria that the judge prompt keeps", async () => {
   const root = await tempProject();
   const evalCase = {

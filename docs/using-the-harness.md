@@ -337,6 +337,28 @@ Set `guidance_skill` only when the guidance source should differ from the starti
 
 Keep early alpha evals small and concrete. One or two focused evals produce better debugging signal than a broad suite.
 
+### Per-eval input files
+
+By default every eval's producer sees every file under `input/`, and the judge sees none of them. Add `input_files` to an eval case to give that eval its own inputs:
+
+```json
+{
+  "id": "notes-001",
+  "eval_type": "summarise-changelog",
+  "title": "Summarise a small changelog for users",
+  "input": { "file": "notes-001/CHANGELOG.md" },
+  "input_files": ["notes-001/CHANGELOG.md"],
+  "scoring_dimensions": [{ "id": "clarity", "label": "Clear user-facing summary", "max_score": 1 }]
+}
+```
+
+Each entry is a file path relative to `input/`. For an eval that declares `input_files`:
+
+- its producer sees only the listed files, so one eval's inputs cannot leak into another eval's prompt;
+- its judge sees the same files, so it can check the output against what the producer was actually given.
+
+An empty list gives the producer no input files. An eval without `input_files` keeps the default behavior, so existing projects are unaffected, and one project can mix both kinds. The harness checks the list when it loads the project and stops before any model call when an entry is missing, is not a regular file, leaves `input/`, passes through a symbolic link, or is listed twice.
+
 `expectations` and `scoring_dimensions` are grading criteria for the judge. The producer never sees them, because a producer that reads the checklist is graded on following the checklist rather than on what the skill taught it. Put everything the producer needs to do the task in `title`, `input`, and the files under `input/`.
 
 ## Rubric
@@ -360,7 +382,7 @@ Put task inputs under `input/` and stable supporting material under `reference/`
 The producer sees:
 
 - the eval task: only the `id`, `eval_type`, `title`, and `input` fields of the eval case
-- input files
+- input files: all of `input/`, or only the eval's own `input_files` when it declares them
 - reference files
 - candidate skill files, without the harness-generated `RESEARCH.md` and research transcripts in the skill root
 
@@ -368,6 +390,7 @@ The judge sees:
 
 - the full eval case JSON, including `expectations` and `scoring_dimensions`
 - rubric files
+- the eval's own `input_files`, when it declares them
 - reference files
 - producer output files
 

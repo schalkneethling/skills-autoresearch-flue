@@ -1,12 +1,13 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { constants } from "node:fs";
-import { cp, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { ModelCallRole, ModelUsage } from "./cost.js";
 import { SkillResearcher, SkillResearchRequest } from "./orchestrator.js";
 import { persistResearchArtifact, persistTranscript, withArtifactStage } from "./artifact-lifecycle.js";
 import { GENERATED_SKILL_FILES, projectLayout } from "./project-layout.js";
 import { DEFAULT_MODEL } from "./model.js";
+import { resolveEvalInputFile } from "./project.js";
 import { resolveContainedPath as resolveContained } from "./contained-path.js";
 import { extractScoreJson, validateEvalScore } from "./score.js";
 import { EvalAgent, EvalAgentRequest } from "./runner.js";
@@ -290,8 +291,15 @@ export async function buildJudgeModelRequest(
   outputFiles: OutputFile[]
 ): Promise<ModelRequest> {
   await applyOutputFiles(request.sandbox.outputDir, outputFiles);
-  const workspaceDir = await createPhaseWorkspace(request, "judge", ["/reference"]);
+  // Only an eval that declares its own input files shares them with the judge.
+  const declaresInputFiles = request.evalCase.input_files !== undefined;
+  const workspaceDir = await createPhaseWorkspace(
+    request,
+    "judge",
+    declaresInputFiles ? ["/input", "/reference"] : ["/reference"]
+  );
   await applyOutputFiles(join(workspaceDir, "output"), outputFiles);
+  const inputFiles = declaresInputFiles ? await readFilesFromMount(join(workspaceDir, "input")) : undefined;
   const referenceFiles = await readFilesFromMount(join(workspaceDir, "reference"));
   const rubricFiles = await readFilesFromMount(join(workspaceDir, "evals"));
   const workspaceOutputFiles = await readFilesFromMount(join(workspaceDir, "output"));
@@ -304,6 +312,7 @@ export async function buildJudgeModelRequest(
     prompt: buildJudgePrompt({
       request,
       workspaceDir,
+      inputFiles,
       referenceFiles,
       rubricFiles,
       workspaceOutputFiles
@@ -324,6 +333,10 @@ async function createPhaseWorkspace(
     for (const target of mountTargets) {
       const mount = request.sandbox.mounts.find((candidate) => candidate.target === target);
       if (!mount || !(await exists(mount.source))) {
+        continue;
+      }
+      if (target === "/input" && request.evalCase.input_files !== undefined) {
+        await copyDeclaredInputFiles(request, mount.source, join(workspaceDir, "input"));
         continue;
       }
       await cp(mount.source, join(workspaceDir, target.slice(1)), {
@@ -348,6 +361,21 @@ async function createPhaseWorkspace(
 
     return workspaceDir;
   });
+}
+
+/** Copies only the input files this eval declares, so one eval's inputs never reach another eval's prompt. */
+async function copyDeclaredInputFiles(
+  request: EvalAgentRequest,
+  inputDir: string,
+  destinationDir: string
+): Promise<void> {
+  await mkdir(destinationDir, { recursive: true });
+  for (const path of request.evalCase.input_files ?? []) {
+    const source = resolveEvalInputFile(inputDir, request.evalCase.id, path);
+    const destination = join(destinationDir, relative(inputDir, source));
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(source, destination, constants.COPYFILE_EXCL);
+  }
 }
 
 export function parseModelProduceResponse(response: string): ModelProduceResponse {

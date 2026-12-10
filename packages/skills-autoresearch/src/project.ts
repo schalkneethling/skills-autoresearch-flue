@@ -1,5 +1,6 @@
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { resolveContainedPath } from "./contained-path.js";
 import { EvalCasesFile, EvalCasesFileSchema, ProjectConfig, ProjectConfigSchema, parseWithSchema } from "./schemas.js";
 import { projectLayout } from "./project-layout.js";
 
@@ -33,14 +34,55 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
     await mkdir(referenceDir, { recursive: true });
   }
 
+  const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
+  await assertDeclaredInputFilesExist(join(root, "input"), evals);
+
   return {
     root,
     config: parseWithSchema(ProjectConfigSchema, configJson, "config.json"),
-    evals: parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json"),
+    evals,
     rubric,
     referenceDir,
     baselineDir: (await exists(baselineDir)) ? baselineDir : undefined
   };
+}
+
+/**
+ * Resolves one `input_files` entry of an eval case to a path inside the
+ * project's `input/` directory. Rejects absolute paths, paths that leave
+ * `input/`, and paths that pass through a symbolic link.
+ */
+export function resolveEvalInputFile(inputDir: string, evalId: string, path: string): string {
+  return resolveContainedPath(inputDir, path, {
+    absolute: (value) => `Eval "${evalId}" input_files entry must be relative to input/: ${value}`,
+    outside: (value) => `Eval "${evalId}" input_files entry escapes input/: ${value}`
+  });
+}
+
+/** Fails at project load, before any model call, when a declared input file is missing or unusable. */
+async function assertDeclaredInputFilesExist(inputDir: string, evals: EvalCasesFile): Promise<void> {
+  for (const evalCase of evals.evals) {
+    const seen = new Set<string>();
+    for (const path of evalCase.input_files ?? []) {
+      const resolved = resolveEvalInputFile(inputDir, evalCase.id, path);
+      if (seen.has(resolved)) {
+        throw new Error(`Eval "${evalCase.id}" lists the input file more than once: ${path}`);
+      }
+      seen.add(resolved);
+      let isFile: boolean;
+      try {
+        isFile = (await lstat(resolved)).isFile();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        throw new Error(`Eval "${evalCase.id}" declares an input file that does not exist: input/${path}`, {
+          cause: error
+        });
+      }
+      if (!isFile) {
+        throw new Error(`Eval "${evalCase.id}" input_files entry is not a regular file: input/${path}`);
+      }
+    }
+  }
 }
 
 export function trackForEval(config: ProjectConfig, evalType: string) {

@@ -4,6 +4,8 @@ import { formatFileSet, fencedJson, MountedFile } from "./shared.js";
 export interface JudgePromptInput {
   request: EvalAgentRequest;
   workspaceDir: string;
+  /** Set only when the eval declares `input_files`; the judge then sees the same inputs as the producer. */
+  inputFiles?: MountedFile[];
   referenceFiles: MountedFile[];
   rubricFiles: MountedFile[];
   workspaceOutputFiles: MountedFile[];
@@ -12,6 +14,7 @@ export interface JudgePromptInput {
 export function buildJudgePrompt({
   request,
   workspaceDir,
+  inputFiles,
   referenceFiles,
   rubricFiles,
   workspaceOutputFiles
@@ -24,7 +27,9 @@ export function buildJudgePrompt({
     `Judge role: ${request.modelRoles?.judge ?? "judge"}`,
     `Authoritative workspace root: ${workspaceDir}`,
     "Only files under this workspace are authoritative for this judge phase.",
-    "Available paths: ./evals, ./reference, ./output.",
+    inputFiles
+      ? "Available paths: ./evals, ./input, ./reference, ./output."
+      : "Available paths: ./evals, ./reference, ./output.",
     "",
     "Eval case JSON:",
     fencedJson(request.evalCase),
@@ -32,6 +37,13 @@ export function buildJudgePrompt({
     "Rubric files:",
     formatFileSet(rubricFiles, `judge eval ${request.evalCase.id} rubric files`),
     "",
+    ...(inputFiles
+      ? [
+          "Input files the producer was given:",
+          formatFileSet(inputFiles, `judge eval ${request.evalCase.id} input files`),
+          ""
+        ]
+      : []),
     "Reference files:",
     formatFileSet(referenceFiles, `judge eval ${request.evalCase.id} reference files`),
     "",
