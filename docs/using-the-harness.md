@@ -304,10 +304,10 @@ With this shape:
 - Baseline generation still runs with no mounted skill.
 - If the baseline reaches `target_score`, research stops before creating an iteration.
 - If research runs, iteration 1 starts from `workspace/empty-skill`.
-- The researcher sees only an index of the seed skill: each file's path followed by up to eight of its Markdown headings. It does not see the file contents, so it writes the candidate skill itself and uses the index as an outline of what the seed covers. The harness never changes the seed skill.
+- The researcher sees only an index of the seed skill: each file's path followed by up to eight of its Markdown headings. It does not see a file's contents until it asks for them: when the researcher returns a guidance entry with action `requested` and source `seed-reference/<path>`, the next iteration's prompt includes that file in full. Until then it writes the candidate skill itself and uses the index as an outline of what the seed covers. The harness never changes the seed skill.
 - Later iterations continue from the previous candidate skill, not from the seed skill.
 
-Model-backed research writes `workspace/guidance-ledger.json` when the researcher reports seed/reference guidance decisions. Research prompts include the guidance ledger and that index of seed paths and headings. This keeps seed-as-reference runs closer to progressive disclosure instead of encouraging wholesale reconstruction of the reference skill.
+Model-backed research writes `workspace/guidance-ledger.json` when the researcher reports seed/reference guidance decisions. Research prompts include the guidance ledger, that index of seed paths and headings, and the full contents of every seed file the ledger marks as `requested`. This keeps seed-as-reference runs closer to progressive disclosure instead of encouraging wholesale reconstruction of the reference skill.
 
 Set `guidance_skill` only when the guidance source should differ from the starting skill. For example, `origin_skill` can point at a minimal house-style skill that should be copied into the first candidate, while `guidance_skill` points at a larger reference skill that should be consulted selectively. In the empty-start workflow, `origin_skill` can remain the default seed reference, while `guidance_skill` can point at a distilled or alternate guidance source for that run.
 

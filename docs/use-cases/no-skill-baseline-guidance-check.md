@@ -124,4 +124,4 @@ To start research from an empty candidate skill while using the seed skill only 
 
 If `guidance_skill` is omitted, `origin_skill` is used as the immutable guidance skill. Iteration 1 starts from `workspace/empty-skill`; later iterations continue from the previous candidate skill.
 
-Model-backed research writes `workspace/guidance-ledger.json` when the researcher records which seed/reference sections were used, deferred, ignored, or requested. Research prompts include that ledger and a compact seed/reference index by default, and ask the researcher to pull exact seed/reference content only when the current score gaps justify it.
+Model-backed research writes `workspace/guidance-ledger.json` when the researcher records which seed/reference sections were used, deferred, ignored, or requested. Research prompts include that ledger and a compact seed/reference index (file paths and headings) by default. The researcher sees a seed file's contents only after it records a `requested` entry for that file; the next iteration's prompt then includes the file in full.

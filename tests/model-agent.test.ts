@@ -520,6 +520,37 @@ test("buildResearchModelRequest uses progressive seed guidance and regression co
   expect(second.prompt).toContain("Seed/reference skill index");
   expect(second.prompt).toContain("Breaking changes");
   expect(second.prompt).not.toContain("Mention risky changes.");
+  expect(second.prompt).toContain("None requested yet.");
+  expect(second.prompt).toContain(
+    'add a guidance entry with action "requested" and source "seed-reference/<path from the index>"'
+  );
+  expect(second.prompt).not.toContain("available under ./seed-reference");
+
+  // A "requested" ledger entry makes the next prompt carry that seed file in full.
+  await writeFile(
+    guidanceLedgerPath,
+    JSON.stringify({
+      entries: [
+        { iteration: 2, source: "seed-reference/SKILL.md", action: "requested", reason: "Risk notes still fail." }
+      ]
+    })
+  );
+  const third = await buildResearchModelRequest({
+    project,
+    iteration: 3,
+    previousSkillDir,
+    candidateSkillDir: join(root, "candidate-3"),
+    guidanceSkillDir,
+    guidanceLedgerPath,
+    baselineScores: [],
+    previousScores: [],
+    previousAggregate: {
+      tracks: [],
+      overall: { score: 0, maxScore: 1, normalizedScore: 0, evalCount: 0 }
+    }
+  });
+  expect(third.prompt).toContain("Mention risky changes.");
+  expect(third.prompt).not.toContain("None requested yet.");
 });
 
 test("ModelSkillResearcher appends guidance decisions to the ledger", async () => {
