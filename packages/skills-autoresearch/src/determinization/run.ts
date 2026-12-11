@@ -3,7 +3,16 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { estimateUsageCostUsd, type ModelUsage } from "../cost.js";
 import { resolveBundledCatalogRoot } from "../package-resources.js";
 import { GENERATED_SKILL_FILES, projectLayout } from "../project-layout.js";
-import { ProjectConfigSchema, parseWithSchema, type ModelConfig, type ProjectConfig } from "../schemas.js";
+import {
+  ProjectConfigSchema,
+  parseWithSchema,
+  type EvalScore,
+  type ModelConfig,
+  type ProjectConfig
+} from "../schemas.js";
+import { findScoreRegressions } from "../score.js";
+import { parseScoreFile } from "../baseline.js";
+import { readBoundedRegularFile } from "../bounded-file.js";
 import { buildDeterminizationAnalysisPrompt } from "./analysis-prompt.js";
 import { compareCodePoints } from "./canonical.js";
 import {
@@ -97,8 +106,35 @@ async function assertRegularDirectory(path: string, label: string): Promise<void
   if (!metadata.isDirectory()) throw new Error(`Determinization ${label} root must be a directory: ${path}`);
 }
 
+const MAX_SCORE_FILE_BYTES = 1024 * 1024;
+
+/** Reads every `scores-N.json` in a baseline or iteration directory. A missing directory has no scores. */
+async function readScoreFiles(directory: string): Promise<EvalScore[]> {
+  let files: string[];
+  try {
+    files = await readdir(directory);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+    throw error;
+  }
+  const scores: EvalScore[] = [];
+  for (const file of files.filter((name) => /^scores-\d+\.json$/u.test(name)).sort(compareCodePoints)) {
+    const path = join(directory, file);
+    const contents = await readBoundedRegularFile(path, MAX_SCORE_FILE_BYTES, "Score file", "1 MiB");
+    // The baseline directory may hold imported scores in the legacy shape, so use the baseline parser.
+    scores.push(...parseScoreFile(JSON.parse(contents.toString("utf8")), path));
+  }
+  return scores;
+}
+
+/**
+ * Picks the highest-scoring iteration in which no eval scored below its
+ * baseline, which is the rule the research run uses for its best skill.
+ */
 async function selectBestIteration(projectRoot: string): Promise<string | undefined> {
-  const iterationsDir = projectLayout(projectRoot).iterationsDir;
+  const layout = projectLayout(projectRoot);
+  const iterationsDir = layout.iterationsDir;
+  const baselineScores = await readScoreFiles(layout.baselineDir);
   let entries;
   try {
     entries = await readdir(iterationsDir, { withFileTypes: true });
@@ -117,7 +153,10 @@ async function selectBestIteration(projectRoot: string): Promise<string | undefi
         overall?: { normalizedScore?: unknown };
       };
       const score = summary.overall?.normalizedScore;
-      if (typeof score === "number" && Number.isFinite(score)) candidates.push({ iteration, score, dir });
+      if (typeof score !== "number" || !Number.isFinite(score)) continue;
+      const iterationScores = await readScoreFiles(join(iterationsDir, entry.name));
+      if (findScoreRegressions(baselineScores, iterationScores).length > 0) continue;
+      candidates.push({ iteration, score, dir });
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
@@ -137,7 +176,9 @@ async function selectSkill(projectRoot: string, config: ProjectConfig, explicit?
   const configured = config.origin_skill ?? "seed-skill";
   const dir = resolve(projectRoot, configured);
   if (!(await regularFile(join(dir, "SKILL.md")))) {
-    throw new Error("No explicit skill, scored iteration, or configured origin skill with SKILL.md was found");
+    throw new Error(
+      "No explicit skill, scored iteration without a regression from baseline, or configured origin skill with SKILL.md was found"
+    );
   }
   return { dir, source: "origin_skill" };
 }

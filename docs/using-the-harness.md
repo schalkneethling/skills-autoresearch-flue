@@ -189,7 +189,7 @@ varlock run -- node packages/skills-autoresearch/dist/bin/skills-autoresearch.js
   --model-client anthropic
 ```
 
-Without `--skill`, the command selects the highest-scoring iteration with a valid `skill/SKILL.md`, breaking equal scores by the lower iteration number. If none exists, it uses the configured `origin_skill`. Pass `--skill <dir>` to select a skill explicitly.
+Without `--skill`, the command selects the highest-scoring iteration with a valid `skill/SKILL.md`, breaking equal scores by the lower iteration number. It skips any iteration in which an eval scored below its baseline `total_score`, which is the same rule the research run uses for its best skill. If no iteration qualifies, it uses the configured `origin_skill`. Pass `--skill <dir>` to select a skill explicitly.
 
 The source manifest fingerprints the selected skill, eval definitions, project `input/`, reference context, and the applicable baseline or iteration task, input, output, scores, and summary. These inputs are included in the analyzer context so a changed task fixture makes an existing report stale.
 

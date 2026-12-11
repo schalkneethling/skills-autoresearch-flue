@@ -28,6 +28,7 @@ import {
 import { judgeEval, runEval, runWithConcurrency, verifyOptionsForEval, EvalAgent } from "./runner.js";
 import { applyVerifier } from "./verifier.js";
 import { EvalScore } from "./schemas.js";
+import { findScoreRegressions, ScoreRegression } from "./score.js";
 
 export type RunEvent =
   | { type: "project-loaded"; root: string }
@@ -90,12 +91,6 @@ export type RunEvent =
   | { type: "evaluation-scored"; label: string; evaluationDir: string; aggregate: AggregateReport };
 
 const BASELINE_SUMMARY_FILE = "summary.json";
-
-export interface ScoreRegression {
-  evalId: string;
-  baselineScore: number;
-  candidateScore: number;
-}
 
 export interface IterationResult {
   iteration: number;
@@ -940,23 +935,6 @@ function emitBudgetReached(
     actualCostUsd: costTracker.actualCostUsd,
     completedIterations
   });
-}
-
-function findScoreRegressions(baselineScores: EvalScore[], candidateScores: EvalScore[]): ScoreRegression[] {
-  const baselineByEval = new Map(baselineScores.map((score) => [score.eval_id, score]));
-  return candidateScores
-    .map((candidate) => {
-      const baseline = baselineByEval.get(candidate.eval_id);
-      if (!baseline || candidate.total_score >= baseline.total_score) {
-        return undefined;
-      }
-      return {
-        evalId: candidate.eval_id,
-        baselineScore: baseline.total_score,
-        candidateScore: candidate.total_score
-      };
-    })
-    .filter((regression): regression is ScoreRegression => Boolean(regression));
 }
 
 async function resolveSeedSkillDir(project: ProjectInputs, seedSkillDir?: string): Promise<string> {

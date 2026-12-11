@@ -126,3 +126,27 @@ export function verifiedTotalScore(
   }
   return Math.min(judgeTotalScore, verification.failed_score_cap * maxScore);
 }
+
+export interface ScoreRegression {
+  evalId: string;
+  baselineScore: number;
+  candidateScore: number;
+}
+
+/** Evals whose candidate total score is below their baseline total score. */
+export function findScoreRegressions(baselineScores: EvalScore[], candidateScores: EvalScore[]): ScoreRegression[] {
+  const baselineByEval = new Map(baselineScores.map((score) => [score.eval_id, score]));
+  return candidateScores
+    .map((candidate) => {
+      const baseline = baselineByEval.get(candidate.eval_id);
+      if (!baseline || candidate.total_score >= baseline.total_score) {
+        return undefined;
+      }
+      return {
+        evalId: candidate.eval_id,
+        baselineScore: baseline.total_score,
+        candidateScore: candidate.total_score
+      };
+    })
+    .filter((regression): regression is ScoreRegression => Boolean(regression));
+}
