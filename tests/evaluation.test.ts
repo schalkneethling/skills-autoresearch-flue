@@ -193,3 +193,13 @@ test("evaluateSkill snapshots the real files when the skill directory itself is 
   expect((await lstat(snapshot)).isSymbolicLink()).toBe(false);
   await expect(readFile(join(snapshot, "SKILL.md"), "utf8")).resolves.toContain("Unchanged guidance marker.");
 });
+
+test("evaluateSkill rejects a skill path that is a file before any model call", async () => {
+  const { root, skillDir } = await projectWithSkill();
+  const client = new QueueModelClient([]);
+
+  await expect(
+    evaluateSkill({ projectRoot: root, skillDir: join(skillDir, "SKILL.md"), agent: new ModelEvalAgent(client) })
+  ).rejects.toThrow(/Skill directory is not a directory/u);
+  expect(client.requests).toHaveLength(0);
+});

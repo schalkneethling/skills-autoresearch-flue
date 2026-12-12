@@ -280,11 +280,13 @@ Current alpha behavior improves one seed skill per run. For multi-skill projects
 
 ### Skill directories and symbolic links
 
-A skill that the harness snapshots must not contain symbolic links. `evaluate` and `research` stop with `Skill directory must not contain a symlink: <path>` when the skill they copy contains one. `evaluate` stops before any model call. `research` stops after the baseline and before the researcher runs.
+A skill that the harness snapshots must not contain symbolic links. `evaluate` and `research` stop with `Skill directory must not contain a symlink: <path>` when the skill they copy contains one. Both stop before any model call.
 
 The harness refuses a link instead of copying it because a snapshot is the record of what was scored. A copied link still points at its target, so editing the target later would change that record. Copying the target's contents instead could pull files from outside the skill directory into the producer prompt.
 
 The skill directory itself may be a symbolic link. The harness resolves it and snapshots the real files. To fix a rejected skill, replace each link inside it with a copy of the file or directory it points to.
+
+The same rule covers every directory the harness reads into a prompt: an eval's input files, `reference/`, `evals/`, the guidance skill, and the producer's output. A link in one of them stops the run with `Mounted directory must not contain a symlink: <path>`. The path is relative to the prompt workspace, so `reference/guide.md` is a link in the project's `reference/` directory and `seed-reference/...` is a link in the guidance skill. The harness stops instead of skipping the link, because a skipped file would be missing from the prompt with nothing to say so.
 
 ## Seed-As-Reference Research
 
@@ -656,7 +658,7 @@ varlock run -- pnpm run autoresearch -- research \
   --seed-skill path/to/skills-autoresearch-security/skills/security-audit
 ```
 
-The run first scores the baseline. If the baseline aggregate `normalizedScore` is already greater than or equal to `target_score`, the harness emits `baseline-target-score-reached` and stops before creating `workspace/iterations/1` or calling the researcher. To intentionally run improvements anyway, add `--force-research`.
+The run first checks that the seed skill and the guidance skill exist, so a wrong path stops the run before any model call. It then scores the baseline. If the baseline aggregate `normalizedScore` is already greater than or equal to `target_score`, the harness emits `baseline-target-score-reached` and stops before creating `workspace/iterations/1` or calling the researcher. To intentionally run improvements anyway, add `--force-research`.
 
 When research proceeds, the run stops when either:
 
