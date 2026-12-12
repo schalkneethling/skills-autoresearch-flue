@@ -1,5 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { readBoundedRegularFile } from "./bounded-file.js";
 import { ProjectConfig } from "./schemas.js";
 
 export interface RoleReference {
@@ -21,12 +22,54 @@ async function readRoleDirectory(path: string): Promise<string[]> {
   }
 }
 
+/** Directories searched for role files, relative to the project root. The first match for a role wins. */
+const ROLE_DIRECTORIES = [["roles"], [".flue", "roles"]] as const;
+const MAX_ROLE_FILE_BYTES = 64 * 1024;
+
+/** Role label to the instruction text of its role file. A label with an empty file body is absent. */
+export type RoleInstructions = Record<string, string>;
+
+/**
+ * Reads the Markdown body of each role file that the config refers to. The
+ * text goes into the matching role's prompt. YAML front matter is dropped: it
+ * holds metadata such as a name and description, not instructions.
+ *
+ * Only files found by listing the role directories are read, so a role label
+ * in config.json can never be used to build a path outside them.
+ */
+export async function loadRoleInstructions(rootPath: string, config: ProjectConfig): Promise<RoleInstructions> {
+  const root = resolve(rootPath);
+  const wanted = new Set(configuredFlueRoleReferences(config).map((reference) => reference.role));
+  // No prototype: a role may be named "constructor" or "toString", and a lookup must not find Object's own members.
+  const instructions: RoleInstructions = Object.create(null) as RoleInstructions;
+  // Tracked apart from `instructions`: an empty file in roles/ still wins over a file in .flue/roles/.
+  const found = new Set<string>();
+  for (const segments of ROLE_DIRECTORIES) {
+    const directory = join(root, ...segments);
+    for (const role of await readRoleDirectory(directory)) {
+      if (!wanted.has(role) || found.has(role)) {
+        continue;
+      }
+      found.add(role);
+      const path = join(directory, `${role}.md`);
+      const contents = await readBoundedRegularFile(path, MAX_ROLE_FILE_BYTES, "Role file", "64 KiB");
+      const body = stripFrontMatter(contents.toString("utf8")).trim();
+      if (body.length > 0) {
+        instructions[role] = body;
+      }
+    }
+  }
+  return instructions;
+}
+
+function stripFrontMatter(contents: string): string {
+  const match = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u.exec(contents);
+  return match ? contents.slice(match[0].length) : contents;
+}
+
 export async function loadAvailableFlueRoles(rootPath = process.cwd()): Promise<string[]> {
   const root = resolve(rootPath);
-  const roles = await Promise.all([
-    readRoleDirectory(join(root, "roles")),
-    readRoleDirectory(join(root, ".flue", "roles"))
-  ]);
+  const roles = await Promise.all(ROLE_DIRECTORIES.map((segments) => readRoleDirectory(join(root, ...segments))));
   return [...new Set(roles.flat())].sort();
 }
 

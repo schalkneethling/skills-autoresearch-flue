@@ -4,11 +4,13 @@ import { isDeepStrictEqual } from "node:util";
 import { join, relative } from "node:path";
 import { resolveContainedPath } from "./contained-path.js";
 import { AggregateReport } from "./aggregate.js";
+import { validateEvalScore } from "./score.js";
 import { JUDGE_TRANSCRIPTS, PRODUCER_TRANSCRIPTS, RESEARCH_TRANSCRIPTS } from "./project-layout.js";
 import {
   EvalCase,
   EvalScore,
   EvalScoreSchema,
+  JudgeScoreSchema,
   ModelProduceResponseSchema,
   OutputFile,
   SkillResearchPatchSchema,
@@ -60,7 +62,7 @@ export async function inspectScoreArtifact(options: ScoreArtifactOptions): Promi
 
   try {
     const score = parseWithSchema(EvalScoreSchema, JSON.parse(contents.value), path);
-    validateScoreIdentity(score, options.evalCase, options.track, path);
+    validateEvalScore(score, options.evalCase, options.track, path);
     return { status: "complete", value: score };
   } catch (error) {
     return invalid(path, error);
@@ -224,8 +226,8 @@ export async function inspectJudgeArtifact(
   try {
     const transcript = parseTranscript(contents.value, transcriptPath);
     validateTranscriptPhase(transcript.request, `judge eval ${evalCase.id}`, transcriptPath);
-    const score = parseWithSchema(EvalScoreSchema, parseTranscriptResponse(transcript.response), transcriptPath);
-    validateScoreIdentity(score, evalCase, track, transcriptPath);
+    const score = parseWithSchema(JudgeScoreSchema, parseTranscriptResponse(transcript.response), transcriptPath);
+    validateEvalScore(score, evalCase, track, transcriptPath);
     return { status: "complete", value: { transcriptPath, score } };
   } catch (error) {
     return invalid(transcriptPath, error);
@@ -252,48 +254,6 @@ export async function inspectSummaryArtifact(
     return { status: "complete", value: summary };
   } catch (error) {
     return invalid(summaryPath, error);
-  }
-}
-
-function validateScoreIdentity(score: EvalScore, evalCase: EvalCase, track: Track, path: string): void {
-  if (score.eval_id !== evalCase.id) {
-    throw new Error(`${path} has eval_id "${score.eval_id}", expected "${evalCase.id}"`);
-  }
-  if (score.eval_type !== evalCase.eval_type) {
-    throw new Error(`${path} has eval_type "${score.eval_type}", expected "${evalCase.eval_type}"`);
-  }
-  if (score.track_id !== track.id) {
-    throw new Error(`${path} has track_id "${score.track_id}", expected "${track.id}"`);
-  }
-
-  const knownDimensions = new Set(evalCase.scoring_dimensions.map((dimension) => dimension.id));
-  const unknownDimensions = score.dimensions.filter((dimension) => !knownDimensions.has(dimension.id));
-  if (unknownDimensions.length > 0) {
-    throw new Error(`${path} has unknown dimensions: ${unknownDimensions.map((dimension) => dimension.id).join(", ")}`);
-  }
-
-  const counts = new Map<string, number>();
-  for (const dimension of score.dimensions) {
-    counts.set(dimension.id, (counts.get(dimension.id) ?? 0) + 1);
-  }
-  const duplicates = [...counts].filter(([, count]) => count > 1).map(([id]) => id);
-  if (duplicates.length > 0) {
-    throw new Error(`${path} has duplicate dimensions: ${duplicates.join(", ")}`);
-  }
-
-  const missing = evalCase.scoring_dimensions.filter((dimension) => !counts.has(dimension.id));
-  if (missing.length > 0) {
-    throw new Error(`${path} is missing dimensions: ${missing.map((dimension) => dimension.id).join(", ")}`);
-  }
-
-  const configuredById = new Map(evalCase.scoring_dimensions.map((dimension) => [dimension.id, dimension]));
-  for (const dimension of score.dimensions) {
-    const configured = configuredById.get(dimension.id);
-    if (configured && dimension.max_score !== configured.max_score) {
-      throw new Error(
-        `${path} dimension "${dimension.id}" has max_score ${dimension.max_score}, expected ${configured.max_score}`
-      );
-    }
   }
 }
 

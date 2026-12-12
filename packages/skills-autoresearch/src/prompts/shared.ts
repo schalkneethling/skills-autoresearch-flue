@@ -60,3 +60,11 @@ function truncateText(contents: string, maxChars: number, label: string): string
   const marker = `\n\n[truncated ${contents.length - keptChars} chars from ${label}; kept first ${keptChars} chars]\n`;
   return `${contents.slice(0, keptChars)}${marker}`.slice(0, maxChars);
 }
+
+/**
+ * Renders a role file's text for a prompt. Returns no lines when the role has
+ * no instructions, so a project without role text gets the same prompt as before.
+ */
+export function formatRoleInstructions(heading: string, instructions: string | undefined): string[] {
+  return instructions ? ["", `${heading} (from the project's role file):`, instructions] : [];
+}

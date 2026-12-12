@@ -1,8 +1,11 @@
 import { join } from "node:path";
 import { ModelRunCostTracker } from "./cost.js";
+import type { RoleInstructions } from "./flue-roles.js";
 import { resolveModel } from "./model.js";
 import { trackForEval } from "./project.js";
 import { createEvalSandbox, EvalSandbox } from "./sandbox.js";
+import { validateEvalScore } from "./score.js";
+import { applyVerifier } from "./verifier.js";
 import { EvalCase, EvalScore, ModelConfig, OutputFile, ProjectConfig, RoleModels, Track } from "./schemas.js";
 
 export interface EvalRunRequest {
@@ -12,6 +15,8 @@ export interface EvalRunRequest {
   baseline: boolean;
   targetSkillDir?: string;
   outputRoot: string;
+  /** `ProjectInputs.roleInstructions`: role file text, keyed by role label. */
+  roleInstructions?: RoleInstructions;
   model?: Partial<ModelConfig>;
   costTracker?: ModelRunCostTracker;
 }
@@ -22,6 +27,11 @@ export interface EvalAgentRequest {
   role: string;
   baseline?: boolean;
   modelRoles?: {
+    judge?: string;
+  };
+  /** Text of the producer's and the judge's role files, when those files have a body. */
+  roleInstructions?: {
+    producer?: string;
     judge?: string;
   };
   targetSkill?: string;
@@ -37,7 +47,38 @@ export interface EvalAgent {
 }
 
 export async function runEval(request: EvalRunRequest, agent: EvalAgent): Promise<EvalScore> {
-  return agent.run(createEvalAgentRequest(request));
+  const agentRequest = createEvalAgentRequest(request);
+  return verifiedScore(request, agentRequest, await agent.run(agentRequest));
+}
+
+/** Checks the agent's score, applies the project's verifier when one is configured, and checks the result. */
+async function verifiedScore(
+  request: EvalRunRequest,
+  agentRequest: EvalAgentRequest,
+  judged: EvalScore
+): Promise<EvalScore> {
+  const verified = await applyVerifier(verifyOptionsForEval(request), checkedScore(judged, agentRequest));
+  return checkedScore(verified, agentRequest);
+}
+
+export function verifyOptionsForEval(
+  request: Pick<EvalRunRequest, "config" | "projectRoot" | "evalCase" | "outputRoot">
+) {
+  return {
+    verifier: request.config.verifier,
+    projectRoot: request.projectRoot,
+    evalId: request.evalCase.id,
+    evalOutputDir: join(request.outputRoot, request.evalCase.id)
+  };
+}
+
+/**
+ * Every score an agent returns is checked here, whichever agent produced it,
+ * before the orchestrator persists or aggregates it.
+ */
+function checkedScore(score: EvalScore, request: EvalAgentRequest): EvalScore {
+  validateEvalScore(score, request.evalCase, request.track, `Score for eval "${request.evalCase.id}"`);
+  return score;
 }
 
 export async function judgeEval(
@@ -51,7 +92,8 @@ export async function judgeEval(
         "Use a model-backed agent that supports judge-only resume."
     );
   }
-  return agent.judge(createEvalAgentRequest(request), outputFiles);
+  const agentRequest = createEvalAgentRequest(request);
+  return verifiedScore(request, agentRequest, await agent.judge(agentRequest, outputFiles));
 }
 
 function createEvalAgentRequest(request: EvalRunRequest): EvalAgentRequest {
@@ -74,6 +116,10 @@ function createEvalAgentRequest(request: EvalRunRequest): EvalAgentRequest {
     baseline: request.baseline,
     modelRoles: {
       judge: request.config.roles.judge
+    },
+    roleInstructions: {
+      producer: request.roleInstructions?.[role],
+      judge: request.roleInstructions?.[request.config.roles.judge]
     },
     targetSkill: request.baseline ? undefined : track.target_skill,
     model,

@@ -3,11 +3,19 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
 import { importBaselineArtefacts } from "./baseline.js";
-import { createModelCallPreview, ModelRunCostSummary, ModelRunCostTracker, persistCostSummary } from "./cost.js";
+import {
+  assertBudgetIsEnforceable,
+  CostSource,
+  createModelCallPreview,
+  ModelRunCostSummary,
+  ModelRunCostTracker,
+  persistCostSummary
+} from "./cost.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { loadProject, ProjectInputs, trackForEval } from "./project.js";
 import { assertNoSymlinksInSkill } from "./skill-snapshot.js";
 import { GENERATED_RESEARCH_ARTIFACTS, projectLayout } from "./project-layout.js";
+import { ensureRunManifest, RunManifestKind, RunManifestSources, RunManifestStatus } from "./run-manifest.js";
 import { normalizeRunOptions, RunOptions } from "./run-options.js";
 import {
   findUnexpectedScoreFiles,
@@ -17,13 +25,16 @@ import {
   inspectScoreArtifact,
   inspectSummaryArtifact
 } from "./resume.js";
-import { judgeEval, runEval, runWithConcurrency, EvalAgent } from "./runner.js";
+import { judgeEval, runEval, runWithConcurrency, verifyOptionsForEval, EvalAgent } from "./runner.js";
+import { applyVerifier } from "./verifier.js";
 import { EvalScore } from "./schemas.js";
+import { findScoreRegressions, ScoreRegression } from "./score.js";
 
 export type RunEvent =
   | { type: "project-loaded"; root: string }
   | { type: "cleanup-completed"; removed: string[] }
   | { type: "cost-preview"; summary: ModelRunCostSummary }
+  | { type: "run-manifest-checked"; kind: RunManifestKind; status: RunManifestStatus; path: string }
   | { type: "baseline-imported"; scores: number; missing: string[] }
   | { type: "baseline-started"; evals: number; countsTowardIterations: false }
   | { type: "baseline-generated"; scores: number }
@@ -81,17 +92,13 @@ export type RunEvent =
 
 const BASELINE_SUMMARY_FILE = "summary.json";
 
-export interface ScoreRegression {
-  evalId: string;
-  baselineScore: number;
-  candidateScore: number;
-}
-
 export interface IterationResult {
   iteration: number;
   skillDir: string;
   scores: EvalScore[];
   aggregate: AggregateReport;
+  /** Evals whose total score fell below the baseline. A non-empty list keeps the iteration from being selected as best. */
+  regressions: ScoreRegression[];
 }
 
 export interface OrchestratorResult {
@@ -126,6 +133,8 @@ export interface OrchestrateOptions extends Partial<RunOptions> {
   agent?: EvalAgent;
   researcher?: SkillResearcher;
   modelBacked?: boolean;
+  /** How call costs are obtained. Defaults to the harness pricing table. */
+  costSource?: CostSource;
   onEvent?: (event: RunEvent) => void;
 }
 
@@ -138,14 +147,14 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   validateConfiguredFlueRoles(project.config, await loadAvailableFlueRoles(project.root));
   // Resolved before the baseline so an unusable seed stops the run before any model call.
   const researchSkills = runOptions.runResearch ? await resolveResearchSkills(project, options) : undefined;
-  const costTracker = new ModelRunCostTracker(
-    createModelCallPreview(project, {
-      withBaseline: runOptions.withBaseline,
-      runResearch: runOptions.runResearch,
-      modelBacked: options.modelBacked
-    }),
-    runOptions.budgetUsd ?? project.config.budget_usd
-  );
+  const budgetUsd = runOptions.budgetUsd ?? project.config.budget_usd;
+  const planned = createModelCallPreview(project, {
+    withBaseline: runOptions.withBaseline,
+    runResearch: runOptions.runResearch,
+    modelBacked: options.modelBacked
+  });
+  assertBudgetIsEnforceable(project, planned, budgetUsd, options.costSource ?? "pricing-table");
+  const costTracker = new ModelRunCostTracker(planned, budgetUsd);
   emit({ type: "cost-preview", summary: costTracker.summary() });
 
   if (runOptions.withCleanup) {
@@ -291,6 +300,12 @@ async function generateInitialBaseline(
     project.evals.evals.map((evalCase) => evalCase.id)
   );
 
+  // No baseline artifacts exist at this point, so a manifest left by a run that never got further is replaced.
+  await checkRunManifest(layoutManifestPath(project, "baseline"), { kind: "baseline", project }, emit, {
+    resume: false,
+    replaceExisting: true
+  });
+
   emit({
     type: "baseline-started",
     evals: project.evals.evals.length,
@@ -312,6 +327,7 @@ async function generateInitialBaseline(
         {
           config: project.config,
           projectRoot: project.root,
+          roleInstructions: project.roleInstructions,
           evalCase,
           baseline: true,
           outputRoot,
@@ -367,6 +383,9 @@ async function resumeInitialBaseline(
   costTracker: ModelRunCostTracker
 ): Promise<EvalScore[]> {
   const baselineDir = projectLayout(project.root).baselineDir;
+  await checkRunManifest(layoutManifestPath(project, "baseline"), { kind: "baseline", project }, emit, {
+    resume: true
+  });
   await assertNoUnexpectedScores(baselineDir, project.evals.evals.length);
   const existing = await inspectConfiguredScores(project, baselineDir, baselineDir);
   const remaining = existing.filter((score) => score === undefined).length;
@@ -388,6 +407,7 @@ async function resumeInitialBaseline(
       const request = {
         config: project.config,
         projectRoot: project.root,
+        roleInstructions: project.roleInstructions,
         evalCase,
         baseline: true,
         outputRoot,
@@ -400,8 +420,9 @@ async function resumeInitialBaseline(
         throw new Error(`Cannot resume baseline judge for eval "${evalCase.id}": ${judgeArtifact.reason}`);
       }
       if (judgeArtifact.status === "complete") {
-        await persistEvalScore(outputRoot, index, judgeArtifact.value.score);
-        return judgeArtifact.value.score;
+        const recovered = await applyVerifier(verifyOptionsForEval(request), judgeArtifact.value.score);
+        await persistEvalScore(outputRoot, index, recovered);
+        return recovered;
       }
 
       const producerArtifact = await inspectProducerArtifact(evalOutputDir, evalCase.id);
@@ -443,6 +464,12 @@ async function runResearchIterations(
   const agent = options.agent;
   const layout = projectLayout(project.root);
   const guidanceLedgerPath = guidanceSkillDir ? layout.guidanceLedgerPath : undefined;
+  await checkRunManifest(
+    layoutManifestPath(project, "research"),
+    { kind: "research", project, seedSkillDir, guidanceSkillDir },
+    emit,
+    { resume: options.resume ?? false }
+  );
   const iterations: IterationResult[] = [];
   let previousSkillDir = resolveInitialResearchSkillDir(project, seedSkillDir);
   let previousScores = baselineScores;
@@ -542,15 +569,19 @@ async function runResearchIterations(
     } else {
       await persistAggregate(summaryPath, aggregate);
     }
-    const result = { iteration, skillDir: candidateSkillDir, scores, aggregate };
+    const regressions = findScoreRegressions(baselineScores, scores);
+    const result = { iteration, skillDir: candidateSkillDir, scores, aggregate, regressions };
     iterations.push(result);
     emit({ type: "iteration-scored", iteration, scores: scores.length, aggregate });
 
-    if (!bestIteration || aggregate.overall.normalizedScore > bestIteration.aggregate.overall.normalizedScore) {
+    // An iteration that made any eval worse than the baseline is not an improvement, whatever its aggregate.
+    if (
+      regressions.length === 0 &&
+      (!bestIteration || aggregate.overall.normalizedScore > bestIteration.aggregate.overall.normalizedScore)
+    ) {
       bestIteration = result;
     }
     if (aggregate.overall.normalizedScore >= project.config.target_score) {
-      const regressions = findScoreRegressions(baselineScores, scores);
       if (regressions.length > 0) {
         emit({
           type: "target-score-blocked-by-regression",
@@ -592,6 +623,22 @@ async function runResearchIterations(
   return { iterations, bestIteration };
 }
 
+function layoutManifestPath(project: ProjectInputs, kind: RunManifestKind): string {
+  const layout = projectLayout(project.root);
+  return kind === "baseline" ? layout.baselineManifestPath : layout.researchManifestPath;
+}
+
+/** Records or verifies the fingerprints of a run's inputs before that run makes any model call. */
+async function checkRunManifest(
+  path: string,
+  sources: RunManifestSources,
+  emit: (event: RunEvent) => void,
+  options: { resume: boolean; replaceExisting?: boolean }
+): Promise<void> {
+  const status = await ensureRunManifest(path, sources, options);
+  emit({ type: "run-manifest-checked", kind: sources.kind, status, path });
+}
+
 async function improveSkill(researcher: SkillResearcher, request: SkillResearchRequest): Promise<void> {
   await researcher.improve(request);
   await assertExists(
@@ -622,6 +669,7 @@ async function runFreshIterationScores(
       {
         config: project.config,
         projectRoot: project.root,
+        roleInstructions: project.roleInstructions,
         evalCase,
         baseline: false,
         targetSkillDir: candidateSkillDir,
@@ -672,8 +720,12 @@ async function resumeIterationScores(
     }
     if (judgeArtifact.status === "complete") {
       emit({ type: "eval-judge-resumed", iteration, evalId: evalCase.id });
-      await persistEvalScore(iterationDir, index, judgeArtifact.value.score);
-      return judgeArtifact.value.score;
+      const recovered = await applyVerifier(
+        verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
+        judgeArtifact.value.score
+      );
+      await persistEvalScore(iterationDir, index, recovered);
+      return recovered;
     }
 
     const producerArtifact = await inspectProducerArtifact(evalOutputDir, evalCase.id);
@@ -695,6 +747,7 @@ async function resumeIterationScores(
     const request = {
       config: project.config,
       projectRoot: project.root,
+      roleInstructions: project.roleInstructions,
       evalCase,
       baseline: false,
       targetSkillDir: candidateSkillDir,
@@ -741,10 +794,43 @@ async function inspectConfiguredScores(
       if (judgeArtifact.status === "invalid" || judgeArtifact.status === "incomplete") {
         throw new Error(`Cannot reconcile score ${index} for eval "${evalCase.id}": ${judgeArtifact.reason}`);
       }
-      if (judgeArtifact.status === "complete" && !isDeepStrictEqual(artifact.value, judgeArtifact.value.score)) {
-        throw new Error(
-          `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match judge transcript`
+      if (judgeArtifact.status === "complete") {
+        // A persisted score is the judge transcript's score with the persisted verifier verdict applied.
+        // `reuse-only` reads that verdict and never starts the verifier.
+        const expected = await applyVerifier(
+          {
+            ...verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
+            mode: "reuse-only"
+          },
+          judgeArtifact.value.score
         );
+        if (!isDeepStrictEqual(artifact.value, expected)) {
+          throw new Error(
+            `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match judge transcript` +
+              (project.config.verifier ? " and verifier verdict" : "")
+          );
+        }
+      } else if (project.config.verifier) {
+        // No judge transcript (a custom agent writes none). The verdict must still match the
+        // producer output on disk, so rebuild the score from the judge total the score records.
+        const judgeTotal = artifact.value.verification?.judge_total_score;
+        if (judgeTotal === undefined) {
+          throw new Error(
+            `Cannot resume score ${index} for eval "${evalCase.id}": a verifier is configured, but the persisted score records no verifier verdict`
+          );
+        }
+        const expected = await applyVerifier(
+          {
+            ...verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
+            mode: "reuse-only"
+          },
+          { ...artifact.value, total_score: judgeTotal }
+        );
+        if (!isDeepStrictEqual(artifact.value, expected)) {
+          throw new Error(
+            `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match the verifier verdict`
+          );
+        }
       }
       return artifact.value;
     })
@@ -868,23 +954,6 @@ function emitBudgetReached(
     actualCostUsd: costTracker.actualCostUsd,
     completedIterations
   });
-}
-
-function findScoreRegressions(baselineScores: EvalScore[], candidateScores: EvalScore[]): ScoreRegression[] {
-  const baselineByEval = new Map(baselineScores.map((score) => [score.eval_id, score]));
-  return candidateScores
-    .map((candidate) => {
-      const baseline = baselineByEval.get(candidate.eval_id);
-      if (!baseline || candidate.total_score >= baseline.total_score) {
-        return undefined;
-      }
-      return {
-        evalId: candidate.eval_id,
-        baselineScore: baseline.total_score,
-        candidateScore: candidate.total_score
-      };
-    })
-    .filter((regression): regression is ScoreRegression => Boolean(regression));
 }
 
 interface ResearchSkills {

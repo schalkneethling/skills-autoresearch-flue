@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { pricingForModel } from "./pricing.js";
 import { ProjectInputs } from "./project.js";
 import { projectLayout } from "./project-layout.js";
+import { DEFAULT_MODEL } from "./model.js";
 import { ModelConfig } from "./schemas.js";
 
 export type ModelCallRole =
@@ -117,6 +118,48 @@ export function createModelCallPreview(
     calls,
     totalCalls: sumCalls(calls)
   };
+}
+
+/**
+ * Where a run's dollar cost comes from. `pricing-table`: the harness estimates
+ * it from token usage and `pricing.ts`, as the direct Anthropic client does.
+ * `provider-reported`: the runtime reports a cost with each call, as Flue does.
+ */
+export type CostSource = "pricing-table" | "provider-reported";
+
+/**
+ * A budget only stops a run when every call records a cost. With the pricing
+ * table, a model without a price records none, so the run would spend without
+ * limit while appearing capped. This refuses that run before its first model call.
+ */
+export function assertBudgetIsEnforceable(
+  project: ProjectInputs,
+  planned: ModelCallPreview,
+  budgetUsd: number | undefined,
+  costSource: CostSource
+): void {
+  if (budgetUsd === undefined || costSource !== "pricing-table" || !planned.modelBacked || planned.totalCalls === 0) {
+    return;
+  }
+  const { model, models } = project.config;
+  const fallback = model ?? DEFAULT_MODEL;
+  const plannedRoles: Array<[string, ModelConfig, number]> = [
+    ["producer", models?.producer ?? fallback, planned.calls.baseline_producer + planned.calls.iteration_producer],
+    ["judge", models?.judge ?? fallback, planned.calls.baseline_judge + planned.calls.iteration_judge],
+    ["researcher", models?.researcher ?? fallback, planned.calls.researcher]
+  ];
+  const unpriced = plannedRoles
+    .filter(([, roleModel, calls]) => calls > 0 && pricingForModel(roleModel) === undefined)
+    .map(([role, roleModel]) => `${role} (${roleModel.provider}/${roleModel.name})`);
+  if (unpriced.length === 0) {
+    return;
+  }
+  throw new Error(
+    `Cannot enforce the $${budgetUsd.toFixed(2)} budget: the harness has no price for ${unpriced.join(", ")}, ` +
+      "so those calls would record no cost and the run would never reach the budget. " +
+      "Use a model the harness can price, run through the Flue CLI (which reports cost itself), " +
+      "or remove budget_usd and --budget-usd to run without a cap."
+  );
 }
 
 export class ModelRunCostTracker {

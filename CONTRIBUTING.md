@@ -74,6 +74,8 @@ This is important. Avoid collapsing producer and judge back into a single self-s
 The current artifact layout for an iteration is:
 
 ```text
+workspace/iterations/
+  run-manifest.json             fingerprints of the research run's inputs
 workspace/iterations/<n>/
   skill/
     SKILL.md
@@ -83,6 +85,7 @@ workspace/iterations/<n>/
     RESULT.md
     producer-flue-transcript.json
     judge-flue-transcript.json
+    verifier-result.json        only when config.json sets a verifier
   scores-0.json
   summary.json
 ```
@@ -97,7 +100,8 @@ Important contracts:
 
 - `ProjectConfigSchema`
 - `EvalCasesFileSchema`
-- `EvalScoreSchema`
+- `EvalScoreSchema` (a persisted score) and `JudgeScoreSchema` (what a judge may submit)
+- `VerifierConfigSchema` and `VerifierResultSchema`
 - `ModelProduceResponseSchema`
 - `SkillResearchPatchSchema`
 - `AnalysisOpportunitiesDocumentSchema`

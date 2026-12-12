@@ -169,6 +169,37 @@ test("parses judge score JSON and rejects unknown dimensions", () => {
   expect(() => parseEvalScore(`\`\`\`json\n${response}\n\`\`\``, evalCase, track)).toThrow(/not valid JSON/);
 });
 
+test("rejects a judge score whose total exceeds its maximum or disagrees with its dimensions", () => {
+  const evalCase = securityEvals.evals[0];
+  const track = trackForEval(securityConfig, evalCase.eval_type);
+  const judged = (overrides: Record<string, unknown>) =>
+    JSON.stringify({
+      eval_id: "xss-001",
+      eval_type: "detect-and-fix",
+      track_id: "audit",
+      total_score: 2,
+      max_score: 2,
+      dimensions: [{ id: "finding", score: 2, max_score: 2, rationale: "Found it" }],
+      summary: "Pass",
+      ...overrides
+    });
+
+  expect(() => parseEvalScore(judged({ total_score: 5 }), evalCase, track)).toThrow(
+    "Judge score has total_score 5, but its dimension scores add up to 2"
+  );
+  expect(() => parseEvalScore(judged({ max_score: 1 }), evalCase, track)).toThrow(
+    "Judge score has max_score 1, expected 2"
+  );
+  expect(() =>
+    parseEvalScore(
+      judged({ total_score: 5, dimensions: [{ id: "finding", score: 5, max_score: 2, rationale: "Inflated" }] }),
+      evalCase,
+      track
+    )
+  ).toThrow('dimension "finding" has score 5, above its max_score 2');
+  expect(() => parseEvalScore(judged({ dimensions: [] }), evalCase, track)).toThrow();
+});
+
 test("imports a harness-generated eval directory without task.md, input, or output", async () => {
   const baseline = join(await tempProject(), "baseline");
   await mkdir(join(baseline, "generated"), { recursive: true });

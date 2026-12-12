@@ -1,7 +1,7 @@
 import { AggregateReport } from "../aggregate.js";
 import { SkillResearchRequest } from "../orchestrator.js";
 import { EvalScore, GuidanceLedger } from "../schemas.js";
-import { formatFileSet, fencedJson, MountedFile } from "./shared.js";
+import { formatFileSet, formatRoleInstructions, fencedJson, MountedFile } from "./shared.js";
 
 export interface ResearchPromptInput {
   request: SkillResearchRequest;
@@ -31,11 +31,16 @@ export function buildResearchPrompt({
     "Only files under this workspace are authoritative for this research phase.",
     "Available paths: ./config.json, ./evals, ./reference, ./skill, ./scores.",
     request.guidanceSkillDir
-      ? "Seed/reference skill guidance is available under ./seed-reference for this research phase."
+      ? "A seed/reference skill is configured. This prompt shows an index of its files, plus the full contents of the files you requested in an earlier iteration."
       : "No separate seed/reference skill guidance directory is configured for this research phase.",
+    ...formatRoleInstructions(
+      "Skill builder role instructions",
+      request.project.roleInstructions[request.project.config.roles.skill_builder]
+    ),
     "",
     ...formatRegressionContext(request.baselineScores, request.previousScores, request.previousAggregate),
     "",
+    ...formatVerifierFailures(request.previousScores),
     "Previous aggregate:",
     fencedJson(request.previousAggregate),
     "",
@@ -54,7 +59,7 @@ export function buildResearchPrompt({
     "Reference files:",
     formatFileSet(referenceFiles, `research iteration ${request.iteration} reference files`),
     "",
-    ...formatGuidanceContext(seedReferenceFiles, guidanceLedger),
+    ...formatGuidanceContext(seedReferenceFiles, guidanceLedger, request.iteration),
     "",
     "Return only well-formed JSON with this shape. Do not include markdown, code fences, prose, or XML tags:",
     fencedJson({
@@ -92,11 +97,11 @@ export function buildResearchPrompt({
     "Do not duplicate the same material in SKILL.md and a bundled resource.",
     "For text assets, return their exact contents. Do not invent binary file contents.",
     "Changed files under scripts/ receive focused built-in syntax validation after the patch is applied. Prefer a supported, self-contained script format; validation results or an explicit skipped note will be recorded in RESEARCH.md.",
-    "Use guidance entries to update the guidance ledger whenever you inspect, use, defer, ignore, or need more seed/reference guidance.",
+    "Use guidance entries to update the guidance ledger whenever you use, defer, ignore, or request seed/reference guidance.",
     "Prefer the smallest effective change over recreating or expanding the whole reference skill.",
     "Do not copy seed/reference files wholesale unless the scores show the current candidate is missing that entire file's behavior.",
     "If the aggregate target is already close, focus on the specific score gaps and avoid changes that could regress stronger eval cases.",
-    "After iteration 1, prefer the guidance ledger and seed/reference index first; pull exact seed/reference content only when the latest failures justify it."
+    "Request a seed/reference file only when the latest failures justify reading it, and never describe, quote, or copy seed/reference content that is not shown in this prompt."
   ].join("\n");
 }
 
@@ -124,6 +129,23 @@ function formatRegressionContext(
   ];
 }
 
+/** Names the evals whose output failed the project's deterministic verifier, which capped their score. */
+function formatVerifierFailures(previousScores: EvalScore[]): string[] {
+  const failed = previousScores.filter((score) => score.verification?.passed === false);
+  if (failed.length === 0) {
+    return [];
+  }
+  return [
+    "Verifier failures:",
+    "The project's deterministic verifier rejected these producer outputs and capped their total score. Fix the cause before chasing rubric points:",
+    ...failed.map(
+      (score) =>
+        `- ${score.eval_id}: judge total ${score.verification?.judge_total_score}/${score.max_score}, capped to ${score.total_score}. ${score.verification?.detail ?? ""}`
+    ),
+    ""
+  ];
+}
+
 function scoreRegressions(baselineScores: EvalScore[], previousScores: EvalScore[]) {
   // Prompt context walks every baseline eval; a missing previous score is a 0/0 regression.
   const previousByEval = new Map(previousScores.map((score) => [score.eval_id, score]));
@@ -144,20 +166,41 @@ function scoreRegressions(baselineScores: EvalScore[], previousScores: EvalScore
     .filter((regression): regression is NonNullable<typeof regression> => Boolean(regression));
 }
 
-function formatGuidanceContext(seedReferenceFiles: MountedFile[], ledger: GuidanceLedger): string[] {
+function formatGuidanceContext(seedReferenceFiles: MountedFile[], ledger: GuidanceLedger, iteration: number): string[] {
   if (seedReferenceFiles.length === 0) {
     return ["Seed/reference skill guidance:", "No seed/reference skill files are configured."];
   }
 
+  const requestedFiles = requestedSeedReferenceFiles(seedReferenceFiles, ledger);
   return [
     "Guidance ledger:",
     fencedJson(ledger),
     "",
-    "Seed/reference skill index:",
+    "Seed/reference skill index (file paths and headings only):",
     formatGuidanceIndex(seedReferenceFiles),
     "",
-    "Use the seed/reference files as progressive guidance. Start from the index and ledger; only consult or copy exact seed/reference content when a current score gap clearly justifies that section."
+    "Requested seed/reference files (full contents):",
+    requestedFiles.length > 0
+      ? formatFileSet(requestedFiles, `research iteration ${iteration} requested seed/reference files`)
+      : "None requested yet.",
+    "",
+    'The index lists what the seed/reference skill covers; it does not show file contents. Only the files under "Requested seed/reference files" are shown in full.',
+    `To read another file, add a guidance entry with action "requested" and source "${SEED_REFERENCE_PREFIX}<path from the index>". Its full contents appear in the next iteration's prompt.`,
+    "Until then, write the skill from the evals, rubrics, scores, and reference files. Do not guess what an unseen seed/reference file says."
   ];
+}
+
+const SEED_REFERENCE_PREFIX = "seed-reference/";
+
+/** Seed files the researcher asked to read: every ledger entry with action "requested" that names an indexed file. */
+function requestedSeedReferenceFiles(files: MountedFile[], ledger: GuidanceLedger): MountedFile[] {
+  const requested = new Set(
+    ledger.entries
+      .filter((entry) => entry.action === "requested")
+      .map((entry) => entry.source.replace(/^\.\//u, ""))
+      .map((source) => (source.startsWith(SEED_REFERENCE_PREFIX) ? source.slice(SEED_REFERENCE_PREFIX.length) : source))
+  );
+  return files.filter((file) => requested.has(file.path));
 }
 
 function formatGuidanceIndex(files: MountedFile[]): string {

@@ -1,6 +1,8 @@
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { resolveContainedPath } from "./contained-path.js";
 import { EvalCasesFile, EvalCasesFileSchema, ProjectConfig, ProjectConfigSchema, parseWithSchema } from "./schemas.js";
+import { loadRoleInstructions, RoleInstructions } from "./flue-roles.js";
 import { projectLayout } from "./project-layout.js";
 
 export interface ProjectInputs {
@@ -8,6 +10,8 @@ export interface ProjectInputs {
   config: ProjectConfig;
   evals: EvalCasesFile;
   rubric: string;
+  /** Instruction text of each configured role's Markdown file, keyed by role label. */
+  roleInstructions: RoleInstructions;
   referenceDir: string;
   baselineDir?: string;
 }
@@ -21,9 +25,15 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** Reads and validates config.json alone: no eval files are required and nothing is created. */
+export async function loadProjectConfig(rootPath: string): Promise<ProjectConfig> {
+  const configJson = JSON.parse(await readFile(join(resolve(rootPath), "config.json"), "utf8")) as unknown;
+  return parseWithSchema(ProjectConfigSchema, configJson, "config.json");
+}
+
 export async function loadProject(rootPath: string): Promise<ProjectInputs> {
   const root = resolve(rootPath);
-  const configJson = JSON.parse(await readFile(join(root, "config.json"), "utf8")) as unknown;
+  const config = await loadProjectConfig(root);
   const evalCasesJson = JSON.parse(await readFile(join(root, "evals", "eval-cases.json"), "utf8")) as unknown;
   const rubric = await readFile(join(root, "evals", "rubric.md"), "utf8");
   const referenceDir = join(root, "reference");
@@ -33,14 +43,56 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
     await mkdir(referenceDir, { recursive: true });
   }
 
+  const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
+  await assertDeclaredInputFilesExist(join(root, "input"), evals);
+
   return {
     root,
-    config: parseWithSchema(ProjectConfigSchema, configJson, "config.json"),
-    evals: parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json"),
+    config,
+    evals,
     rubric,
+    roleInstructions: await loadRoleInstructions(root, config),
     referenceDir,
     baselineDir: (await exists(baselineDir)) ? baselineDir : undefined
   };
+}
+
+/**
+ * Resolves one `input_files` entry of an eval case to a path inside the
+ * project's `input/` directory. Rejects absolute paths, paths that leave
+ * `input/`, and paths that pass through a symbolic link.
+ */
+export function resolveEvalInputFile(inputDir: string, evalId: string, path: string): string {
+  return resolveContainedPath(inputDir, path, {
+    absolute: (value) => `Eval "${evalId}" input_files entry must be relative to input/: ${value}`,
+    outside: (value) => `Eval "${evalId}" input_files entry escapes input/: ${value}`
+  });
+}
+
+/** Fails at project load, before any model call, when a declared input file is missing or unusable. */
+async function assertDeclaredInputFilesExist(inputDir: string, evals: EvalCasesFile): Promise<void> {
+  for (const evalCase of evals.evals) {
+    const seen = new Set<string>();
+    for (const path of evalCase.input_files ?? []) {
+      const resolved = resolveEvalInputFile(inputDir, evalCase.id, path);
+      if (seen.has(resolved)) {
+        throw new Error(`Eval "${evalCase.id}" lists the input file more than once: ${path}`);
+      }
+      seen.add(resolved);
+      let isFile: boolean;
+      try {
+        isFile = (await lstat(resolved)).isFile();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        throw new Error(`Eval "${evalCase.id}" declares an input file that does not exist: input/${path}`, {
+          cause: error
+        });
+      }
+      if (!isFile) {
+        throw new Error(`Eval "${evalCase.id}" input_files entry is not a regular file: input/${path}`);
+      }
+    }
+  }
 }
 
 export function trackForEval(config: ProjectConfig, evalType: string) {

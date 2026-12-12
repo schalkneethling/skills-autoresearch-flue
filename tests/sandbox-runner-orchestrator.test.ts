@@ -70,7 +70,8 @@ test("runEval maps eval type to role and target skill through config", async () 
   const agent: EvalAgent = {
     async run(request) {
       calls.push(request);
-      return score(request.evalCase.id, request.evalCase.eval_type, request.track.id, 1, 2);
+      const maxScore = request.evalCase.scoring_dimensions[0].max_score;
+      return score(request.evalCase.id, request.evalCase.eval_type, request.track.id, 1, maxScore);
     }
   };
 
@@ -221,7 +222,8 @@ test("orchestrator accepts valid configured Flue roles", async () => {
   const result = await orchestrateBaseline({ projectRoot: root, agent });
 
   expect(agentRuns).toBe(1);
-  expect(result.events[2]).toMatchObject({ type: "baseline-started" });
+  expect(result.events[2]).toMatchObject({ type: "run-manifest-checked", kind: "baseline", status: "written" });
+  expect(result.events[3]).toMatchObject({ type: "baseline-started" });
 });
 
 test("orchestrator generates initial baseline by default without counting it as an iteration", async () => {
@@ -233,7 +235,7 @@ test("orchestrator generates initial baseline by default without counting it as 
     }
   };
   const generated = await orchestrateBaseline({ projectRoot: generateRoot, agent });
-  expect(generated.events[2]).toMatchObject({
+  expect(generated.events[3]).toMatchObject({
     type: "baseline-started",
     countsTowardIterations: false
   });
@@ -671,4 +673,66 @@ test("orchestrator stops research at max iterations and keeps the best candidate
     type: "max-iterations-reached",
     completedIterations: syntheticConfig.max_iterations
   });
+});
+
+test("runEval rejects a fresh score whose numbers disagree, whichever agent returned it", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const evalCase = syntheticEvals.evals[0];
+  const valid = score(evalCase.id, evalCase.eval_type, "summarise", 0.5);
+  const runWith = (returned: typeof valid) =>
+    runEval(
+      { config: syntheticConfig, projectRoot: root, evalCase, baseline: true, outputRoot: join(root, "out") },
+      { run: async () => returned }
+    );
+
+  await expect(runWith(valid)).resolves.toEqual(valid);
+  await expect(runWith({ ...valid, total_score: 0.9 })).rejects.toThrow(
+    'Score for eval "notes-001" has total_score 0.9, but its dimension scores add up to 0.5'
+  );
+  await expect(
+    runWith({ ...valid, total_score: 3, dimensions: [{ ...valid.dimensions[0], score: 3 }] })
+  ).rejects.toThrow('dimension "clarity" has score 3, above its max_score 1');
+  await expect(runWith({ ...valid, max_score: 0.5 })).rejects.toThrow("has max_score 0.5, expected 1");
+  await expect(runWith({ ...valid, dimensions: [...valid.dimensions, valid.dimensions[0]] })).rejects.toThrow(
+    "duplicate dimensions: clarity"
+  );
+});
+
+test("orchestrator does not select an iteration that regressed an eval as the best candidate", async () => {
+  const root = await tempProject();
+  const evals = {
+    evals: [syntheticEvals.evals[0], { ...syntheticEvals.evals[0], id: "notes-002" }]
+  };
+  await writeFixture(root, { ...syntheticConfig, max_iterations: 1 }, evals);
+  const seedSkill = join(root, "seed-skill");
+  await mkdir(seedSkill, { recursive: true });
+  await writeFile(join(seedSkill, "SKILL.md"), "# Release Summary\n");
+
+  // Baseline: 0.5 and 0.4. Candidate: 1.0 and 0.2, a higher aggregate that makes notes-002 worse.
+  const agent: EvalAgent = {
+    async run(request) {
+      const first = request.evalCase.id === "notes-001";
+      const total = request.targetSkill ? (first ? 1 : 0.2) : first ? 0.5 : 0.4;
+      return score(request.evalCase.id, request.evalCase.eval_type, request.track.id, total);
+    }
+  };
+  const researcher: SkillResearcher = {
+    async improve(request) {
+      await copySkillSnapshot(request.previousSkillDir, request.candidateSkillDir);
+    }
+  };
+
+  const result = await orchestrateBaseline({
+    projectRoot: root,
+    agent,
+    researcher,
+    runResearch: true,
+    seedSkillDir: seedSkill
+  });
+
+  expect(result.iterations[0].aggregate.overall.normalizedScore).toBeCloseTo(0.6);
+  expect(result.iterations[0].regressions).toEqual([{ evalId: "notes-002", baselineScore: 0.4, candidateScore: 0.2 }]);
+  expect(result.bestIteration).toBeUndefined();
+  expect(result.aggregate.overall.normalizedScore).toBeCloseTo(0.45);
 });

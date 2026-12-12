@@ -107,6 +107,15 @@ function recordFlueCall(
   request: { phase?: string; model: ModelConfig },
   result: Pick<FlueRoleResult<unknown>, "usage" | "costUsd">
 ): void {
+  const tokens = (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0);
+  if (tracker?.budgetUsd !== undefined && result.costUsd === 0 && tokens > 0) {
+    // Flue prices calls from its model registry. A zero cost for real usage means the budget can never be reached.
+    throw new Error(
+      `Cannot enforce the $${tracker.budgetUsd.toFixed(2)} budget: Flue reported no cost for ` +
+        `${request.model.provider}/${request.model.name} although the call used ${tokens} tokens. ` +
+        "Use a model that Flue's model registry prices, or remove the budget to run without a cap."
+    );
+  }
   tracker?.recordModelCall({
     role,
     phase: request.phase,
@@ -124,6 +133,7 @@ export async function runFlueAutoresearch(options: FlueAutoresearchOptions) {
   return orchestrateBaseline({
     ...options,
     modelBacked: true,
+    costSource: "provider-reported",
     agent: new FlueEvalAgent(options.dispatcher),
     researcher: options.runResearch ? new FlueSkillResearcher(options.dispatcher) : undefined
   });

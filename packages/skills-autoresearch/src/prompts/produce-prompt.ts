@@ -1,6 +1,6 @@
 import { EvalAgentRequest } from "../runner.js";
 import { EvalCase } from "../schemas.js";
-import { formatFileSet, fencedJson, MountedFile } from "./shared.js";
+import { formatFileSet, formatRoleInstructions, fencedJson, MountedFile } from "./shared.js";
 
 export interface ProducePromptInput {
   request: EvalAgentRequest;
@@ -44,6 +44,7 @@ export function buildProducePrompt({
     `Authoritative workspace root: ${workspaceDir}`,
     "Only files under this workspace are authoritative for this producer phase.",
     "Available paths: ./input, ./reference, ./skill when present.",
+    ...formatRoleInstructions("Producer role instructions", request.roleInstructions?.producer),
     "",
     "Eval task JSON:",
     fencedJson(producerTask(request.evalCase)),

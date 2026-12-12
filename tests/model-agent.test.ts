@@ -2,6 +2,7 @@ import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AnthropicMessagesClient,
+  anthropicClientLimits,
   applyOutputFiles,
   buildJudgeModelRequest,
   buildProduceModelRequest,
@@ -11,6 +12,7 @@ import {
   ModelSkillResearcher,
   ModelRequest,
   parseModelProduceResponse,
+  TruncatedModelResponseError,
   readGuidanceLedger,
   parseSkillResearchPatch,
   validateChangedScripts,
@@ -21,6 +23,8 @@ import { createEvalSandbox } from "../packages/skills-autoresearch/src/sandbox.j
 import { trackForEval } from "../packages/skills-autoresearch/src/project.js";
 import { score, syntheticConfig, syntheticEvals, tempProject, writeFixture } from "./helpers.js";
 import { loadProject } from "../packages/skills-autoresearch/src/project.js";
+import { createModelCallPreview, ModelRunCostTracker } from "../packages/skills-autoresearch/src/cost.js";
+import { ProjectConfigSchema, parseWithSchema } from "../packages/skills-autoresearch/src/schemas.js";
 
 class MemoryModelClient implements ModelClient {
   requests: ModelRequest[] = [];
@@ -74,6 +78,103 @@ test("buildProduceModelRequest includes eval, mounted files, and target skill co
   expect(request.prompt).toContain("Target skill: release-summary");
   expect(request.prompt).toContain("SKILL.md");
   expect(request.prompt).toContain("Do not score your own work");
+});
+
+test("the producer receives skill files only, not the researcher's notes or transcripts", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const skillDir = join(root, "skill");
+  await mkdir(join(skillDir, "references"), { recursive: true });
+  await writeFile(join(skillDir, "SKILL.md"), "# Release skill\n");
+  await writeFile(join(skillDir, "RESEARCH.md"), "RESEARCH_NOTES_MARKER the clarity dimension lost points\n");
+  await writeFile(join(skillDir, ".autoresearch-flue-transcript.json"), '{"marker":"TRANSCRIPT_MARKER"}\n');
+  await writeFile(join(skillDir, "references", "RESEARCH.md"), "NESTED_SKILL_FILE_MARKER\n");
+
+  const evalCase = syntheticEvals.evals[0];
+  const request = await buildProduceModelRequest({
+    evalCase,
+    track: trackForEval(syntheticConfig, evalCase.eval_type),
+    role: "task-producer",
+    targetSkill: "release-summary",
+    model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+    sandbox: createEvalSandbox({
+      evalId: evalCase.id,
+      inputDir: join(root, "input"),
+      referenceDir: join(root, "reference"),
+      evalsDir: join(root, "evals"),
+      outputDir: join(root, "out"),
+      skillDir
+    })
+  });
+
+  expect(request.prompt).toContain("# Release skill");
+  expect(request.prompt).toContain("NESTED_SKILL_FILE_MARKER");
+  expect(request.prompt).not.toContain("RESEARCH_NOTES_MARKER");
+  expect(request.prompt).not.toContain("TRANSCRIPT_MARKER");
+  await expect(stat(join(request.workspaceDir!, "skill", "RESEARCH.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(request.workspaceDir!, "skill", ".autoresearch-flue-transcript.json"))).rejects.toMatchObject({
+    code: "ENOENT"
+  });
+});
+
+async function perEvalInputFixture() {
+  const root = await tempProject();
+  const evals = {
+    evals: [
+      { ...syntheticEvals.evals[0], id: "notes-001", input_files: ["notes-001/CHANGELOG.md"] },
+      { ...syntheticEvals.evals[0], id: "notes-002", input_files: ["notes-002/CHANGELOG.md"] },
+      { ...syntheticEvals.evals[0], id: "notes-003" }
+    ]
+  };
+  await writeFixture(root, syntheticConfig, evals);
+  await mkdir(join(root, "input", "notes-001"), { recursive: true });
+  await mkdir(join(root, "input", "notes-002"), { recursive: true });
+  await writeFile(join(root, "input", "notes-001", "CHANGELOG.md"), "FIRST_EVAL_INPUT\n");
+  await writeFile(join(root, "input", "notes-002", "CHANGELOG.md"), "SECOND_EVAL_INPUT\n");
+  const requestFor = (index: number): EvalAgentRequest => {
+    const evalCase = evals.evals[index];
+    return {
+      evalCase,
+      track: trackForEval(syntheticConfig, evalCase.eval_type),
+      role: "task-producer",
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      sandbox: createEvalSandbox({
+        evalId: evalCase.id,
+        inputDir: join(root, "input"),
+        referenceDir: join(root, "reference"),
+        evalsDir: join(root, "evals"),
+        outputDir: join(root, "out")
+      })
+    };
+  };
+  return { requestFor };
+}
+
+test("an eval that declares input files gives the producer and the judge only those files", async () => {
+  const { requestFor } = await perEvalInputFixture();
+
+  const produce = await buildProduceModelRequest(requestFor(0));
+  expect(produce.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(produce.prompt).not.toContain("SECOND_EVAL_INPUT");
+
+  const judge = await buildJudgeModelRequest(requestFor(0), [{ path: "RESULT.md", contents: "Summary\n" }]);
+  expect(judge.prompt).toContain("Input files the producer was given:");
+  expect(judge.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(judge.prompt).not.toContain("SECOND_EVAL_INPUT");
+  expect(judge.prompt).toContain("Available paths: ./evals, ./input, ./reference, ./output.");
+});
+
+test("an eval without declared input files keeps the shared input directory and a judge that does not see it", async () => {
+  const { requestFor } = await perEvalInputFixture();
+
+  const produce = await buildProduceModelRequest(requestFor(2));
+  expect(produce.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(produce.prompt).toContain("SECOND_EVAL_INPUT");
+
+  const judge = await buildJudgeModelRequest(requestFor(2), [{ path: "RESULT.md", contents: "Summary\n" }]);
+  expect(judge.prompt).not.toContain("Input files the producer was given:");
+  expect(judge.prompt).not.toContain("FIRST_EVAL_INPUT");
+  expect(judge.prompt).toContain("Available paths: ./evals, ./reference, ./output.");
 });
 
 test("the producer prompt withholds grading criteria that the judge prompt keeps", async () => {
@@ -422,6 +523,37 @@ test("buildResearchModelRequest uses progressive seed guidance and regression co
   expect(second.prompt).toContain("Seed/reference skill index");
   expect(second.prompt).toContain("Breaking changes");
   expect(second.prompt).not.toContain("Mention risky changes.");
+  expect(second.prompt).toContain("None requested yet.");
+  expect(second.prompt).toContain(
+    'add a guidance entry with action "requested" and source "seed-reference/<path from the index>"'
+  );
+  expect(second.prompt).not.toContain("available under ./seed-reference");
+
+  // A "requested" ledger entry makes the next prompt carry that seed file in full.
+  await writeFile(
+    guidanceLedgerPath,
+    JSON.stringify({
+      entries: [
+        { iteration: 2, source: "seed-reference/SKILL.md", action: "requested", reason: "Risk notes still fail." }
+      ]
+    })
+  );
+  const third = await buildResearchModelRequest({
+    project,
+    iteration: 3,
+    previousSkillDir,
+    candidateSkillDir: join(root, "candidate-3"),
+    guidanceSkillDir,
+    guidanceLedgerPath,
+    baselineScores: [],
+    previousScores: [],
+    previousAggregate: {
+      tracks: [],
+      overall: { score: 0, maxScore: 1, normalizedScore: 0, evalCount: 0 }
+    }
+  });
+  expect(third.prompt).toContain("Mention risky changes.");
+  expect(third.prompt).not.toContain("None requested yet.");
 });
 
 test("ModelSkillResearcher appends guidance decisions to the ledger", async () => {
@@ -704,6 +836,54 @@ test("AnthropicMessagesClient retries rate limits and aborts a timed-out attempt
   expect(backoffAttempts).toBe(1);
 });
 
+test("AnthropicMessagesClient sends the configured output limit and defaults to 4096", async () => {
+  const bodies: Array<{ max_tokens: number }> = [];
+  const fetchStub: typeof fetch = async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ content: [{ type: "text", text: "Done" }] }), { status: 200 });
+  };
+  const request = {
+    model: { provider: "anthropic" as const, name: "claude-sonnet-4-6" },
+    system: "",
+    prompt: "user prompt"
+  };
+
+  await new AnthropicMessagesClient({ apiKey: "test-key", fetch: fetchStub }).complete(request);
+  await new AnthropicMessagesClient({
+    apiKey: "test-key",
+    fetch: fetchStub,
+    ...anthropicClientLimits({ model_limits: { max_output_tokens: 16_000 } })
+  }).complete(request);
+
+  expect(bodies.map((body) => body.max_tokens)).toEqual([4096, 16_000]);
+});
+
+test("anthropicClientLimits converts the configured timeout to milliseconds and leaves unset limits out", () => {
+  expect(anthropicClientLimits({})).toEqual({});
+  expect(anthropicClientLimits({ model_limits: { request_timeout_seconds: 300 } })).toEqual({ timeoutMs: 300_000 });
+});
+
+test("AnthropicMessagesClient names the config field when the response was cut off at the output limit", async () => {
+  const fetchStub: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({ content: [{ type: "text", text: '{"output_files": [' }], stop_reason: "max_tokens" }),
+      {
+        status: 200
+      }
+    );
+
+  await expect(
+    new AnthropicMessagesClient({ apiKey: "test-key", fetch: fetchStub, maxTokens: 512 }).complete({
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      system: "",
+      prompt: "user prompt",
+      phase: "producer"
+    })
+  ).rejects.toThrow(
+    "Anthropic response for producer was cut off at the 512 output token limit. Raise model_limits.max_output_tokens in config.json."
+  );
+});
+
 test("buildProduceModelRequest stops on a symlink in a mounted directory instead of leaving the file out", async () => {
   const root = await tempProject();
   await writeFixture(root, syntheticConfig, syntheticEvals);
@@ -756,4 +936,48 @@ test("buildResearchModelRequest stops on a symlinked directory in the guidance s
       }
     })
   ).rejects.toThrow(/Mounted directory must not contain a symlink: seed-reference[/\\]linked-references/u);
+});
+
+test("model_limits rejects a timeout longer than a timer can hold", () => {
+  const parse = (seconds: number) =>
+    parseWithSchema(
+      ProjectConfigSchema,
+      { ...syntheticConfig, model_limits: { request_timeout_seconds: seconds } },
+      "config.json"
+    );
+  expect(parse(2_147_483).model_limits?.request_timeout_seconds).toBe(2_147_483);
+  expect(() => parse(2_147_484)).toThrow();
+});
+
+test("a response cut off at the output limit is still counted toward the run's cost", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const project = await loadProject(root);
+  const evalCase = syntheticEvals.evals[0];
+  const usage = { inputTokens: 1200, outputTokens: 512 };
+  const client: ModelClient = {
+    async complete() {
+      throw new TruncatedModelResponseError("cut off", usage);
+    }
+  };
+  const costTracker = new ModelRunCostTracker(createModelCallPreview(project, { withBaseline: false }));
+
+  await expect(
+    new ModelEvalAgent(client).run({
+      evalCase,
+      track: trackForEval(syntheticConfig, evalCase.eval_type),
+      role: "task-producer",
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      costTracker,
+      sandbox: createEvalSandbox({
+        evalId: evalCase.id,
+        inputDir: join(root, "input"),
+        referenceDir: join(root, "reference"),
+        evalsDir: join(root, "evals"),
+        outputDir: join(root, "out")
+      })
+    })
+  ).rejects.toThrow("cut off");
+
+  expect(costTracker.summary().actual.totalCalls).toBe(1);
 });

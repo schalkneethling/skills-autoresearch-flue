@@ -1,29 +1,31 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { constants } from "node:fs";
-import { cp, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { ModelCallRole, ModelUsage } from "./cost.js";
 import { SkillResearcher, SkillResearchRequest } from "./orchestrator.js";
 import { persistResearchArtifact, persistTranscript, withArtifactStage } from "./artifact-lifecycle.js";
-import { projectLayout } from "./project-layout.js";
+import { GENERATED_SKILL_FILES, projectLayout } from "./project-layout.js";
 import { DEFAULT_MODEL } from "./model.js";
+import { resolveEvalInputFile } from "./project.js";
 import { resolveContainedPath as resolveContained } from "./contained-path.js";
 import { extractScoreJson, validateEvalScore } from "./score.js";
 import { EvalAgent, EvalAgentRequest } from "./runner.js";
 import { buildJudgePrompt } from "./prompts/judge-prompt.js";
 import { buildProducePrompt } from "./prompts/produce-prompt.js";
 import { buildResearchPrompt } from "./prompts/research-prompt.js";
-import { readBoundedFileHandle } from "./bounded-file.js";
+import { readBoundedRegularFile } from "./bounded-file.js";
 import {
   EvalCase,
   EvalScore,
-  EvalScoreSchema,
+  JudgeScoreSchema,
   GuidanceLedger,
   GuidanceLedgerSchema,
   ModelConfig,
   ModelProduceResponse,
   ModelProduceResponseSchema,
   OutputFile,
+  ProjectConfig,
   ResourceDecision,
   ResourcePlacement,
   SkillResearchPatch,
@@ -57,6 +59,17 @@ export interface ModelCompletionResponse {
 
 export type ModelCompletion = string | ModelCompletionResponse;
 
+/** A response the provider cut off at the output token limit. It was still charged, so it carries its usage. */
+export class TruncatedModelResponseError extends Error {
+  constructor(
+    message: string,
+    readonly usage: ModelUsage
+  ) {
+    super(message);
+    this.name = "TruncatedModelResponseError";
+  }
+}
+
 export interface ModelClient {
   complete(request: ModelRequest): Promise<ModelCompletion>;
 }
@@ -68,6 +81,20 @@ export interface AnthropicMessagesClientOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
   maxAttempts?: number;
+}
+
+export const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+
+/** Translates `model_limits` from config.json into options for the direct Anthropic client. */
+export function anthropicClientLimits(
+  config: Pick<ProjectConfig, "model_limits">
+): Pick<AnthropicMessagesClientOptions, "maxTokens" | "timeoutMs"> {
+  const limits = config.model_limits;
+  return {
+    ...(limits?.max_output_tokens !== undefined && { maxTokens: limits.max_output_tokens }),
+    ...(limits?.request_timeout_seconds !== undefined && { timeoutMs: limits.request_timeout_seconds * 1000 })
+  };
 }
 
 export class AnthropicMessagesClient implements ModelClient {
@@ -85,9 +112,9 @@ export class AnthropicMessagesClient implements ModelClient {
     }
     this.#apiKey = apiKey;
     this.#version = options.version ?? "2023-06-01";
-    this.#maxTokens = options.maxTokens ?? 4096;
+    this.#maxTokens = options.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     this.#fetch = options.fetch ?? fetch;
-    this.#timeoutMs = options.timeoutMs ?? 60_000;
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.#maxAttempts = options.maxAttempts ?? 3;
   }
 
@@ -143,6 +170,7 @@ export class AnthropicMessagesClient implements ModelClient {
 
     const body = (await response.json()) as {
       content?: Array<{ type?: string; text?: string }>;
+      stop_reason?: string;
       usage?: {
         input_tokens?: number;
         output_tokens?: number;
@@ -154,18 +182,24 @@ export class AnthropicMessagesClient implements ModelClient {
       ?.filter((item) => item.type === "text" && typeof item.text === "string")
       .map((item) => item.text)
       .join("\n");
+    const usage: ModelUsage = {
+      inputTokens: body.usage?.input_tokens,
+      outputTokens: body.usage?.output_tokens,
+      cacheCreationInputTokens: body.usage?.cache_creation_input_tokens,
+      cacheReadInputTokens: body.usage?.cache_read_input_tokens
+    };
+    if (body.stop_reason === "max_tokens") {
+      // A cut-off response is incomplete JSON. Say so here, instead of failing later with a parse error.
+      throw new TruncatedModelResponseError(
+        `Anthropic response for ${request.phase ?? "model request"} was cut off at the ${this.#maxTokens} ` +
+          "output token limit. Raise model_limits.max_output_tokens in config.json.",
+        usage
+      );
+    }
     if (!text) {
       throw new Error("Anthropic response did not include text content");
     }
-    return {
-      text,
-      usage: {
-        inputTokens: body.usage?.input_tokens,
-        outputTokens: body.usage?.output_tokens,
-        cacheCreationInputTokens: body.usage?.cache_creation_input_tokens,
-        cacheReadInputTokens: body.usage?.cache_read_input_tokens
-      }
-    };
+    return { text, usage };
   }
 }
 
@@ -252,7 +286,16 @@ async function completeTrackedModelRequest(
   tracker: SkillResearchRequest["costTracker"] | EvalAgentRequest["costTracker"]
 ): Promise<string> {
   tracker?.assertCanStartModelCall();
-  const completion = await client.complete(request);
+  let completion: ModelCompletion;
+  try {
+    completion = await client.complete(request);
+  } catch (error) {
+    if (error instanceof TruncatedModelResponseError) {
+      // The provider charged for the cut-off response, so its tokens still count toward the budget.
+      tracker?.recordModelCall({ role, phase: request.phase, model: request.model, usage: error.usage });
+    }
+    throw error;
+  }
   tracker?.recordModelCall({
     role,
     phase: request.phase,
@@ -290,8 +333,15 @@ export async function buildJudgeModelRequest(
   outputFiles: OutputFile[]
 ): Promise<ModelRequest> {
   await applyOutputFiles(request.sandbox.outputDir, outputFiles);
-  const workspaceDir = await createPhaseWorkspace(request, "judge", ["/reference"]);
+  // Only an eval that declares its own input files shares them with the judge.
+  const declaresInputFiles = request.evalCase.input_files !== undefined;
+  const workspaceDir = await createPhaseWorkspace(
+    request,
+    "judge",
+    declaresInputFiles ? ["/input", "/reference"] : ["/reference"]
+  );
   await applyOutputFiles(join(workspaceDir, "output"), outputFiles);
+  const inputFiles = declaresInputFiles ? await readFilesFromMount(join(workspaceDir, "input")) : undefined;
   const referenceFiles = await readFilesFromMount(join(workspaceDir, "reference"));
   const rubricFiles = await readFilesFromMount(join(workspaceDir, "evals"));
   const workspaceOutputFiles = await readFilesFromMount(join(workspaceDir, "output"));
@@ -304,6 +354,7 @@ export async function buildJudgeModelRequest(
     prompt: buildJudgePrompt({
       request,
       workspaceDir,
+      inputFiles,
       referenceFiles,
       rubricFiles,
       workspaceOutputFiles
@@ -326,10 +377,15 @@ async function createPhaseWorkspace(
       if (!mount || !(await exists(mount.source))) {
         continue;
       }
+      if (target === "/input" && request.evalCase.input_files !== undefined) {
+        await copyDeclaredInputFiles(request, mount.source, join(workspaceDir, "input"));
+        continue;
+      }
       await cp(mount.source, join(workspaceDir, target.slice(1)), {
         recursive: true,
         force: false,
-        errorOnExist: true
+        errorOnExist: true,
+        ...(target === "/skill" && { filter: (source: string) => !isGeneratedSkillFile(mount.source, source) })
       });
     }
 
@@ -349,6 +405,21 @@ async function createPhaseWorkspace(
   });
 }
 
+/** Copies only the input files this eval declares, so one eval's inputs never reach another eval's prompt. */
+async function copyDeclaredInputFiles(
+  request: EvalAgentRequest,
+  inputDir: string,
+  destinationDir: string
+): Promise<void> {
+  await mkdir(destinationDir, { recursive: true });
+  for (const path of request.evalCase.input_files ?? []) {
+    const source = resolveEvalInputFile(inputDir, request.evalCase.id, path);
+    const destination = join(destinationDir, relative(inputDir, source));
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(source, destination, constants.COPYFILE_EXCL);
+  }
+}
+
 export function parseModelProduceResponse(response: string): ModelProduceResponse {
   return parseWithSchema(
     ModelProduceResponseSchema,
@@ -362,7 +433,7 @@ export function parseModelJudgeResponse(response: string, evalCase: EvalCase, tr
 }
 
 export function validateModelJudgeResponse(response: unknown, evalCase: EvalCase, track: Track): EvalScore {
-  const score = parseWithSchema(EvalScoreSchema, response, "model judge response");
+  const score = parseWithSchema(JudgeScoreSchema, response, "model judge response");
   validateEvalScore(score, evalCase, track);
   return score;
 }
@@ -707,24 +778,8 @@ async function readFilesFromMount(root: string | undefined): Promise<Array<{ pat
   const files = await listTextFiles(root);
   return Promise.all(
     files.map(async (path) => {
-      const metadata = await lstat(path);
-      if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 1024 * 1024) {
-        throw new Error(`Mounted file exceeds the 1 MiB limit or is not a regular file: ${path}`);
-      }
-      const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try {
-        const openedMetadata = await handle.stat();
-        if (!openedMetadata.isFile() || openedMetadata.dev !== metadata.dev || openedMetadata.ino !== metadata.ino) {
-          throw new Error(`Mounted file changed while opening or is not a regular file: ${path}`);
-        }
-        const buffer = await readBoundedFileHandle(handle, openedMetadata, 1024 * 1024, {
-          changed: () => new Error(`Mounted file changed while reading or exceeds the 1 MiB limit: ${path}`),
-          oversized: () => new Error(`Mounted file exceeds the 1 MiB limit: ${path}`)
-        });
-        return { path: relative(root, path), contents: buffer.toString("utf8") };
-      } finally {
-        await handle.close();
-      }
+      const buffer = await readBoundedRegularFile(path, 1024 * 1024, "Mounted file", "1 MiB");
+      return { path: relative(root, path), contents: buffer.toString("utf8") };
     })
   );
 }
@@ -757,6 +812,16 @@ async function listTextFiles(root: string, mountRoot = root): Promise<string[]> 
     })
   );
   return nested.flat().sort();
+}
+
+/**
+ * The harness writes these files into the root of a candidate skill: the
+ * researcher's notes on score gaps (`RESEARCH.md`) and its transcripts. They
+ * record how the skill was graded, so a producer that reads them is steered by
+ * the grading and not by the skill. They stay out of the producer workspace.
+ */
+function isGeneratedSkillFile(skillRoot: string, path: string): boolean {
+  return (GENERATED_SKILL_FILES as readonly string[]).includes(relative(skillRoot, path));
 }
 
 function isHiddenGeneratedFile(fileName: string): boolean {

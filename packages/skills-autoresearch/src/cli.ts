@@ -3,7 +3,8 @@ import { parseArgs } from "node:util";
 import { FileScoreAgent, SnapshotResearcher } from "./adapters.js";
 import { formatCallCounts } from "./cost.js";
 import { createLogger, Logger, LogLevel } from "./logger.js";
-import { AnthropicMessagesClient, ModelEvalAgent, ModelSkillResearcher } from "./model-agent.js";
+import { AnthropicMessagesClient, anthropicClientLimits, ModelEvalAgent, ModelSkillResearcher } from "./model-agent.js";
+import { loadProject } from "./project.js";
 import { orchestrateBaseline, OrchestrateOptions, RunEvent } from "./orchestrator.js";
 import { createRunLog } from "./run-log.js";
 import { normalizeRunOptions, parseBudgetUsd, RunOptions } from "./run-options.js";
@@ -153,7 +154,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 
   try {
-    const modelClient = cli.modelClient === "anthropic" ? new AnthropicMessagesClient() : undefined;
+    // The client is built before the run loads the project, so read the configured limits here.
+    const modelClient =
+      cli.modelClient === "anthropic"
+        ? new AnthropicMessagesClient(anthropicClientLimits((await loadProject(cli.projectRoot)).config))
+        : undefined;
     const options: OrchestrateOptions = {
       projectRoot: cli.projectRoot,
       withBaseline: cli.withBaseline,
@@ -165,6 +170,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       guidanceSkillDir: cli.guidanceSkillDir,
       budgetUsd: cli.budgetUsd,
       modelBacked: Boolean(modelClient),
+      costSource: "pricing-table",
       onEvent: (event) => {
         runLog?.append("run-event", event);
         if (!cli.json) {
@@ -241,6 +247,18 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
           `By role: ${formatCallCounts(event.summary.planned.calls)}` +
           (event.summary.budgetUsd === undefined ? "" : `. Budget: $${event.summary.budgetUsd.toFixed(2)}`)
       };
+    case "run-manifest-checked":
+      return event.status === "recorded-without-verification"
+        ? {
+            level: "warn",
+            message:
+              `Resumed ${event.kind} run had no input manifest, so its earlier inputs cannot be checked. ` +
+              `Recorded the current inputs: ${event.path}`
+          }
+        : {
+            level: "debug",
+            message: `${event.status === "verified" ? "Verified" : "Recorded"} ${event.kind} run inputs: ${event.path}`
+          };
     case "baseline-imported":
       return { level: "log", message: `Imported baseline: ${event.scores} scores` };
     case "baseline-started":

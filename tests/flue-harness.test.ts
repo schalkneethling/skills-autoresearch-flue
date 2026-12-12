@@ -284,6 +284,40 @@ test("FlueEvalAgent checks the budget before dispatching a role", async () => {
   expect(dispatcher.calls).toEqual([]);
 });
 
+test("FlueEvalAgent stops when a budget is set and Flue reports no cost for a call that used tokens", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const evalCase = syntheticEvals.evals[0];
+  const dispatcher = new MockFlueRoleDispatcher([
+    {
+      role: "producer",
+      data: { output_files: [{ path: "RESULT.md", contents: "Summary.\n" }] },
+      usage: { inputTokens: 100, outputTokens: 20 },
+      costUsd: 0
+    }
+  ]);
+
+  await expect(
+    new FlueEvalAgent(dispatcher).run({
+      evalCase,
+      track: trackForEval(syntheticConfig, evalCase.eval_type),
+      role: "task-producer",
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      costTracker: new ModelRunCostTracker(emptyPreview, 1),
+      sandbox: createEvalSandbox({
+        evalId: evalCase.id,
+        inputDir: join(root, "input"),
+        referenceDir: join(root, "reference"),
+        evalsDir: join(root, "evals"),
+        outputDir: join(root, "out")
+      })
+    })
+  ).rejects.toThrow(
+    "Cannot enforce the $1.00 budget: Flue reported no cost for anthropic/claude-sonnet-4-6 although the call used 120 tokens."
+  );
+  expect(dispatcher.calls.map((call) => call.role)).toEqual(["producer"]);
+});
+
 test("FlueSkillResearcher dispatches the exact request and preserves research artifacts", async () => {
   const root = await tempProject();
   const config = {

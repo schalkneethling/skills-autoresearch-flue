@@ -39,7 +39,7 @@ For example, a dedicated repository such as [`skills-autoresearch-security/`](ht
 - **Project root**: the repository or directory that contains the autoresearch project files for one improvement effort.
 - **Seed skill**: the starting skill that the researcher reads and improves. It is usually a directory that contains a `SKILL.md` file plus any supporting files the skill needs. The harness copies or patches from this starting point to produce candidate skill versions during a run.
 - **Candidate skill**: an improved version of the seed skill produced by a research iteration. Producer evals run against this candidate, and judge evals score the producer output.
-- **Track**: a configured eval path for one skill responsibility, such as release summarization or security auditing. A project can define multiple tracks, but the current alpha run improves one seed skill at a time.
+- **Track**: a configured eval path for one skill responsibility, such as release summarization or security auditing. A track ties an `eval_type` to a producer role. A project can define multiple tracks, but every track is evaluated against the same candidate skill, because a run improves one skill.
 - **Baseline**: previously generated or imported eval output and scores used as the comparison point before researching improvements.
 
 ## Project Layout
@@ -69,7 +69,7 @@ my-autoresearch-project/
 
 Use `fixtures/projects/release-notes-alpha/` as the working example.
 
-`roles/` holds one Markdown file per role label that `config.json` names in `roles.judge`, `roles.skill_builder`, and each `tracks[].role`. The harness refuses to run when a label has no matching file. See [Config](#config) for what the files do.
+`roles/` holds one Markdown file per role label that `config.json` names in `roles.judge`, `roles.skill_builder`, and each `tracks[].role`. The harness refuses to run when a label has no matching file, and adds each file's text to that role's prompt. See [Config](#config) for the details.
 
 `workspace/baseline/` does not need to exist before the first run. The [`baseline` command](#generate-an-initial-baseline) creates it.
 
@@ -152,20 +152,25 @@ Important fields:
 - `target_score`: normalized score required to stop early.
 - `max_iterations`: maximum candidate-improvement attempts.
 - `max_concurrency`: maximum eval cases to run at the same time. This changes parallelism, not the total number of planned calls.
-- `budget_usd`: optional observed-cost cap. When provider usage and known pricing are available, the harness stops before starting more model calls once observed cost reaches this amount.
+- `budget_usd`: optional observed-cost cap. The harness stops before starting more model calls once observed cost reaches this amount. A run refuses to start when it cannot price a model it would call; see [Cost Preview And Budget](#cost-preview-and-budget).
+- `model_limits`: optional limits for the direct Anthropic client (`--model-client anthropic`). `max_output_tokens` (default 4096) is the most output tokens one response may use; `request_timeout_seconds` (default 60, at most 2147483) is how long one request may take. Raise both when a producer writes large files: a response that hits the token limit stops the run with an error that names this field. Flue runs ignore `model_limits`, because Flue takes each model's output limit from its own model registry.
+- `verifier`: optional deterministic check that runs on every eval's producer output and can cap its score. See [Verifier](#verifier).
 - `models.producer`: model that produces eval outputs. The default config uses a cheaper/smaller model here.
 - `models.judge`: model that scores producer outputs. The default config uses a stronger model here.
 - `models.researcher`: model that patches the skill.
-- `roles.judge`: judge role label included in judge prompts.
-- `tracks[].role`: producer role label included in producer prompts.
+- `roles.judge`: judge role label. The label and the text of its role file are included in judge prompts.
+- `roles.skill_builder`: researcher role label. The text of its role file is included in research prompts.
+- `tracks[].role`: producer role label. The label and the text of its role file are included in producer prompts.
 
 These role/model choices are starting suggestions, not requirements. Try different producer, judge, and researcher models for your project, then compare cost, speed, score stability, and the usefulness of the resulting candidate skill.
 
-Every configured role label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the project root, for example `roles/eval-judge.md` for the label `eval-judge`. The harness checks only that the file exists, so a missing file stops the run before any model call. It does not read the file's contents today: the label itself is what reaches the prompt. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point. Role files in the harness checkout are not used for your project.
+Every configured role label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the project root, for example `roles/eval-judge.md` for the label `eval-judge`. A missing file stops the run before any model call. The file's Markdown body is added to the matching role's prompt: `tracks[].role` text goes to the producer, `roles.judge` text to the judge, and `roles.skill_builder` text to the researcher, each under a heading that says it comes from the project's role file. YAML front matter (the block between `---` lines at the top) is not sent, and a file with no body adds nothing. A role file may be at most 64 KiB, and when both `roles/` and `.flue/roles/` hold a file for one label, `roles/` wins. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point. Role files in the harness checkout are not used for your project.
 
-The configured role labels are application-level prompt context; role files do not register Flue agents. Runtime behavior comes from the addressable producer, judge, researcher, and determinizer functions in `packages/skills-autoresearch/src/flue-agents.ts`.
+The role files are application-level prompt context; they do not register Flue agents and cannot replace an agent's base instructions. Runtime behavior comes from the addressable producer, judge, researcher, and determinizer functions in `packages/skills-autoresearch/src/flue-agents.ts`.
 
-For a multi-skill project, use one track per skill or skill responsibility. For example, a security project might have an `audit` track that targets `skills/security-audit` and an `authoring` track that targets `skills/secure-authoring`.
+Use one track per responsibility of the skill under research. For example, a security skill might have an `audit` track and an `authoring` track, each with its own evals and producer role.
+
+A track's `target_skill` is only a label. The harness prints it in the producer prompt (`Target skill: <label>`) and in score reports; it never reads it as a path and it does not choose which skill is mounted. Every track in a run gets the same candidate skill, which starts from `origin_skill` or `--seed-skill`. To improve several skill directories, create one autoresearch project, or one run with its own `--seed-skill`, per directory.
 
 The optional `models.determinizer` entry selects the model used by `determinize report`. When it is absent, the command falls back to `models.researcher`, then the top-level `model`, and finally `anthropic/claude-sonnet-4-6`.
 
@@ -184,7 +189,7 @@ varlock run -- node packages/skills-autoresearch/dist/bin/skills-autoresearch.js
   --model-client anthropic
 ```
 
-Without `--skill`, the command selects the highest-scoring iteration with a valid `skill/SKILL.md`, breaking equal scores by the lower iteration number. If none exists, it uses the configured `origin_skill`. Pass `--skill <dir>` to select a skill explicitly.
+Without `--skill`, the command selects the highest-scoring iteration with a valid `skill/SKILL.md`, breaking equal scores by the lower iteration number. It skips any iteration in which an eval scored below its baseline `total_score`, which is the same rule the research run uses for its best skill. If no iteration qualifies, it uses the configured `origin_skill`. Pass `--skill <dir>` to select a skill explicitly.
 
 The source manifest fingerprints the selected skill, eval definitions, project `input/`, reference context, and the applicable baseline or iteration task, input, output, scores, and summary. These inputs are included in the analyzer context so a changed task fixture makes an existing report stale.
 
@@ -239,7 +244,7 @@ Set `budget_usd` in `config.json` to cap observed spend for repeated runs, or pa
 varlock run -- pnpm run autoresearch -- research --project path/to/my-autoresearch-project --budget-usd 0.5
 ```
 
-The cap is based on observed provider usage. Flue 2 agents attach final usage and model-registry-derived cost through response-finish metadata, which feeds the current autoresearch and determinization accounting. Direct Anthropic runs can also include token usage and a narrow known-price estimate for the committed Claude 4.5/4.6 Haiku and Sonnet configs. Dollar-cost caps only take effect where the corresponding flow records cost data. Treat any dollar value as a guardrail, not an invoice: provider pricing, long-context pricing, regional routing, caching, batch discounts, and account-specific terms can change the actual bill.
+The cap is based on observed provider usage. Flue 2 agents attach final usage and model-registry-derived cost through response-finish metadata, which feeds the current autoresearch and determinization accounting. Direct Anthropic runs can also include token usage and a narrow known-price estimate for the committed Claude 4.5/4.6 Haiku and Sonnet configs. A cap only works when every call records a cost, so the harness refuses a capped run that could not. With the direct Anthropic client, a run with a budget fails before its first model call when the producer, judge, or researcher model has no entry in the harness pricing table (`packages/skills-autoresearch/src/pricing.ts`); the error names the role and model. With Flue, the harness cannot know in advance whether Flue's registry prices a model, so the run stops after the first call for which Flue reports token usage but no cost. In both cases, remove the budget to run uncapped. Treat any dollar value as a guardrail, not an invoice: provider pricing, long-context pricing, regional routing, caching, batch discounts, and account-specific terms can change the actual bill.
 
 Each successful run writes:
 
@@ -301,10 +306,10 @@ With this shape:
 - Baseline generation still runs with no mounted skill.
 - If the baseline reaches `target_score`, research stops before creating an iteration.
 - If research runs, iteration 1 starts from `workspace/empty-skill`.
-- The seed skill remains available to the researcher as immutable reference material.
+- The researcher sees only an index of the seed skill: each file's path followed by up to eight of its Markdown headings. It does not see a file's contents until it asks for them: when the researcher returns a guidance entry with action `requested` and source `seed-reference/<path>`, the next iteration's prompt includes that file in full. Until then it writes the candidate skill itself and uses the index as an outline of what the seed covers. The harness never changes the seed skill.
 - Later iterations continue from the previous candidate skill, not from the seed skill.
 
-Model-backed research writes `workspace/guidance-ledger.json` when the researcher reports seed/reference guidance decisions. Research prompts include the guidance ledger and a compact seed/reference index, and instruct the researcher to consult exact seed/reference content only when the latest failures justify it. This keeps seed-as-reference runs closer to progressive disclosure instead of encouraging wholesale reconstruction of the reference skill.
+Model-backed research writes `workspace/guidance-ledger.json` when the researcher reports seed/reference guidance decisions. Research prompts include the guidance ledger, that index of seed paths and headings, and the full contents of every seed file the ledger marks as `requested`. This keeps seed-as-reference runs closer to progressive disclosure instead of encouraging wholesale reconstruction of the reference skill.
 
 Set `guidance_skill` only when the guidance source should differ from the starting skill. For example, `origin_skill` can point at a minimal house-style skill that should be copied into the first candidate, while `guidance_skill` points at a larger reference skill that should be consulted selectively. In the empty-start workflow, `origin_skill` can remain the default seed reference, while `guidance_skill` can point at a distilled or alternate guidance source for that run.
 
@@ -339,6 +344,28 @@ Set `guidance_skill` only when the guidance source should differ from the starti
 
 Keep early alpha evals small and concrete. One or two focused evals produce better debugging signal than a broad suite.
 
+### Per-eval input files
+
+By default every eval's producer sees every file under `input/`, and the judge sees none of them. Add `input_files` to an eval case to give that eval its own inputs:
+
+```json
+{
+  "id": "notes-001",
+  "eval_type": "summarise-changelog",
+  "title": "Summarise a small changelog for users",
+  "input": { "file": "notes-001/CHANGELOG.md" },
+  "input_files": ["notes-001/CHANGELOG.md"],
+  "scoring_dimensions": [{ "id": "clarity", "label": "Clear user-facing summary", "max_score": 1 }]
+}
+```
+
+Each entry is a file path relative to `input/`. For an eval that declares `input_files`:
+
+- its producer sees only the listed files, so one eval's inputs cannot leak into another eval's prompt;
+- its judge sees the same files, so it can check the output against what the producer was actually given.
+
+An empty list gives the producer no input files. An eval without `input_files` keeps the default behavior, so existing projects are unaffected, and one project can mix both kinds. The harness checks the list when it loads the project and stops before any model call when an entry is missing, is not a regular file, leaves `input/`, passes through a symbolic link, or is listed twice.
+
 `expectations` and `scoring_dimensions` are grading criteria for the judge. The producer never sees them, because a producer that reads the checklist is graded on following the checklist rather than on what the skill taught it. Put everything the producer needs to do the task in `title`, `input`, and the files under `input/`.
 
 ## Rubric
@@ -362,14 +389,15 @@ Put task inputs under `input/` and stable supporting material under `reference/`
 The producer sees:
 
 - the eval task: only the `id`, `eval_type`, `title`, and `input` fields of the eval case
-- input files
+- input files: all of `input/`, or only the eval's own `input_files` when it declares them
 - reference files
-- candidate skill files
+- candidate skill files, without the harness-generated `RESEARCH.md` and research transcripts in the skill root
 
 The judge sees:
 
 - the full eval case JSON, including `expectations` and `scoring_dimensions`
 - rubric files
+- the eval's own `input_files`, when it declares them
 - reference files
 - producer output files
 
@@ -392,13 +420,61 @@ The researcher does not have to put every improvement in `SKILL.md`. Each change
 
 This placement makes the candidate ready for skill-native progressive disclosure when it is adopted by an agent that can load or execute bundled resources on demand. Avoid duplicating the same material in `SKILL.md` and a bundled resource, and make every resource discoverable from `SKILL.md` with a short instruction explaining when to use it.
 
-The current alpha eval path still serializes all text candidate-skill files into the producer prompt so direct model clients and Flue agents see the same deterministic context. Resource placement therefore improves candidate organization and portability today, but it does not yet reduce producer prompt size or execute candidate scripts. Script execution and lazy resource loading are separate future runtime capabilities.
+The current alpha eval path still serializes all text candidate-skill files into the producer prompt so direct model clients and Flue agents see the same deterministic context. The one exception is what the harness itself writes into the skill root: `RESEARCH.md` and the research transcripts describe score gaps, so they are left out of the producer workspace. A skill that ships its own root-level `RESEARCH.md` should rename it, because the producer will not see it. Resource placement therefore improves candidate organization and portability today, but it does not yet reduce producer prompt size or execute candidate scripts. Script execution and lazy resource loading are separate future runtime capabilities.
 
 Changed JavaScript, TypeScript, shell, and Python files under `scripts/` receive a focused syntax check after the researcher patch is applied. `RESEARCH.md` records the validator and whether validation passed or failed. Validator executables are fixed by the harness, and candidate paths are passed as literal arguments without a shell. For another script type, or when a validator executable is unavailable, it records an explicit skipped result. These checks validate syntax, not full behavior; producer evals remain responsible for demonstrating that the candidate works.
 
-For Flue-backed runs, the application builds a small generated workspace containing only the files for each phase. These workspaces are written under `workspace/.phase-workspaces/` or the eval output directory's `.phase-workspaces/` folder and are also recorded in transcripts as `workspaceDir`. Flue agents deliberately declare no sandbox: bounded selected inputs are serialized into prompts, and application code alone applies schema-validated outputs. The judge context contains only the rubric, reference material, and producer output; it excludes the candidate skill and producer request.
+For Flue-backed runs, the application builds a small generated workspace containing only the files for each phase. These workspaces are written under `workspace/.phase-workspaces/` or the eval output directory's `.phase-workspaces/` folder and are also recorded in transcripts as `workspaceDir`. Flue agents deliberately declare no sandbox: bounded selected inputs are serialized into prompts, and application code alone applies schema-validated outputs. The judge context contains the eval case JSON (its `id`, `eval_type`, `title`, `input`, `expectations`, and `scoring_dimensions`, so the judge reads the same task description the producer got), the rubric, reference material, the producer output, and, when the eval declares `input_files`, those input files. It excludes the candidate skill and the full producer prompt.
 
 The judge should not score skill instructions directly.
+
+## Verifier
+
+A judge is a model, so it can be talked into a good score by output that is wrong in a way a program could have caught: a review that cites a file that does not exist, JSON that does not parse, a required section that is missing. A verifier is a command you write that checks the producer's output deterministically. A failed check caps that eval's score, whatever the judge said.
+
+```json
+"verifier": {
+  "command": ["node", "scripts/verify.mjs"],
+  "timeout_seconds": 60,
+  "failed_score_cap": 0
+}
+```
+
+- `command`: the argument list to run. It runs without a shell, with the project root as its working directory, so a relative script path resolves against the project.
+- `timeout_seconds`: optional, default 60. When the time is up the harness stops the verifier with `SIGKILL`, which the command cannot catch, and records a failed verdict.
+- `failed_score_cap`: optional, default 0. A fraction of the eval's `max_score`. A failed verdict lowers `total_score` to at most this fraction; it never raises a score.
+
+The verifier runs once per eval, after the judge has scored the output, in `baseline`, `evaluate` and `research` runs. The harness gives it three environment variables:
+
+| Variable                    | Value                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------- |
+| `AUTORESEARCH_OUTPUT_DIR`   | A directory holding a clean copy of this eval's producer output files and nothing else. |
+| `AUTORESEARCH_EVAL_ID`      | The eval's `id`, so one script can apply different checks per eval.                     |
+| `AUTORESEARCH_PROJECT_ROOT` | The project root, for reading `input/`, `reference/` or `evals/`.                       |
+
+`ANTHROPIC_API_KEY` is removed from the verifier's environment, because its output is persisted and shown to the researcher.
+
+Exit code 0 passes. Any other exit code fails, and so does running past the timeout. A command that cannot start, for example a misspelled executable, stops the run with an error; it is treated as a configuration mistake and not as a failed verdict.
+
+The verdict is written beside the eval's output as `verifier-result.json`, with the command, exit code, the last part of stdout and stderr, and a SHA-256 hash of each output file it checked. The score file records the outcome:
+
+```json
+{
+  "total_score": 0,
+  "max_score": 1,
+  "dimensions": [{ "id": "clarity", "score": 0.8, "max_score": 1, "rationale": "..." }],
+  "verification": {
+    "passed": false,
+    "judge_total_score": 0.8,
+    "failed_score_cap": 0,
+    "detail": "Verifier exited with code 1.\nRESULT.md does not mention risk"
+  }
+}
+```
+
+The dimensions and `judge_total_score` keep what the judge decided; `total_score` is what counts toward aggregates, the target score and regression checks. The judge transcript keeps the judge's uncapped score. The judge never sees the verdict, and the researcher is told which evals failed verification and why, so write failure messages to stderr that explain what to fix.
+
+`--resume` reuses a persisted verdict when its command and output-file hashes still match, and checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is not verified; generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
 
 ## Baseline
 
@@ -589,6 +665,12 @@ When research proceeds, the run stops when either:
 - `target_score` is reached without any eval case regressing below its baseline `total_score`, or
 - `max_iterations` is exhausted.
 
+The run reports the highest-scoring iteration as the best skill, counting only iterations in which no eval scored below its baseline `total_score`. When every iteration regressed at least one eval, the run reports no best skill and its final score is the baseline score. Each iteration's regressions are listed in the run result.
+
+### Score checks
+
+The harness rejects a score before persisting it when its numbers disagree. A score must name the configured eval, eval type and track; carry each configured scoring dimension exactly once with the configured `max_score`; keep each dimension's `score` at or below its `max_score`; have a `max_score` equal to the sum of the configured dimensions; and have a `total_score` equal to the sum of its dimension scores. The same checks apply to a fresh judge response, a file-backed score, and a score reused by `--resume`. A hand-assembled baseline imported with `smoke` or `research` is not checked this way, because legacy baselines use a different scoring shape.
+
 ## Inspect Results
 
 After a successful run, inspect the `workspace/` directory inside your autoresearch project root, not the Flue `.flue/` workspace directory:
@@ -601,6 +683,7 @@ my-autoresearch-project/workspace/iterations/1/
   outputs/<eval-id>/RESULT.md
   outputs/<eval-id>/producer-flue-transcript.json
   outputs/<eval-id>/judge-flue-transcript.json
+  outputs/<eval-id>/verifier-result.json      only when a verifier is configured
   scores-0.json
   summary.json
 ```
@@ -629,12 +712,32 @@ Resume walks the run in order and validates artifacts before trusting them:
 - A valid judge transcript without its positional score file is used to rebuild that score without another model call.
 - When all iteration scores exist but `summary.json` is missing, the summary is rebuilt.
 - A malformed, mismatched, stale, or ambiguous artifact stops recovery with an error instead of being silently overwritten.
+- A run input that changed since the run started stops recovery before any model call. See [Run manifest](#run-manifest).
 
 Incomplete candidate research and producer output directories that are safe to retry are moved under `workspace/resume-backups/` before that phase runs again, preserving the interrupted artifacts for audit.
 
 `research --resume` keeps the strict imported-baseline behavior, then recovers research iterations. `baseline --resume` recovers an interrupted initial baseline.
 
-Resume assumes that `config.json`, eval cases, input, reference material, models, and seed skill have not changed since the interrupted run. There is not yet a run manifest that fingerprints those inputs. Start a fresh run after changing them.
+### Run manifest
+
+Artifacts made from different inputs cannot be combined into one result, so each run records what it started with. Before its first model call, a run writes a manifest of SHA-256 fingerprints:
+
+| Run        | Manifest                                 | Fingerprinted inputs                                                                                                                                                                           |
+| ---------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseline` | `workspace/baseline/run-manifest.json`   | `config.json` (which holds the models and the verifier), every file under `evals/`, `input/`, `reference/`, `roles/` and `.flue/roles/`, the harness version, and the harness prompt templates |
+| `research` | `workspace/iterations/run-manifest.json` | the same, plus every file in the seed skill, every file in a separate guidance skill, and the baseline score files                                                                             |
+
+`--resume` recomputes the fingerprints and refuses to continue when any differ. The error names each changed, added and removed input:
+
+```text
+Cannot resume: the inputs of this research run changed since it started (workspace/iterations/run-manifest.json).
+Changed: config.json, seed-skill/SKILL.md
+Restore them, or discard the existing iterations and start again with --with-cleanup.
+```
+
+A fresh `research` run without `--with-cleanup` is refused the same way when `workspace/iterations/` still holds the manifest of an earlier run with different inputs. `--with-cleanup` removes that manifest with the iterations.
+
+Two limits. A run interrupted by a harness version that did not write manifests has none: resume then records the current inputs, warns that the earlier ones cannot be checked, and continues. And `evaluate` writes no manifest, because it cannot be resumed and already snapshots the skill it scored.
 
 The cost summary and actual call counts written by a resumed invocation describe that invocation, while the call preview remains the configured maximum. Consult earlier transcripts and provider records for costs from previous failed attempts.
 

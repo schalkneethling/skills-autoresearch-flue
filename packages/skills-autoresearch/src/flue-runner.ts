@@ -148,7 +148,7 @@ async function runAutoresearchPayload(
 
   if (runOptions.withBaseline && !runOptions.runResearch) {
     return toFlueWorkflowResult(
-      await orchestrateBaseline({ ...runOptions, modelBacked: true, onEvent }),
+      await orchestrateBaseline({ ...runOptions, modelBacked: true, costSource: "provider-reported", onEvent }),
       optionalString(payload, "runLogPath")
     );
   }
@@ -186,6 +186,7 @@ async function runEvaluatePayload(
       ...(skillDir !== undefined && { skillDir }),
       ...(label !== undefined && { label }),
       ...(budgetUsd !== undefined && { budgetUsd }),
+      costSource: "provider-reported",
       agent: new FlueEvalAgent(dispatcher),
       onEvent: (event) => writeRunEvent(event, verbose, runLog)
     });

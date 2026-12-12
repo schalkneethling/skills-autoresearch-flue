@@ -10,7 +10,7 @@ import {
 } from "../packages/skills-autoresearch/src/determinization/transport.js";
 import type { FlueRoleDispatcher } from "../packages/skills-autoresearch/src/flue-runtime.js";
 import type { ModelClient } from "../packages/skills-autoresearch/src/model-agent.js";
-import { tempProject, writeFixture, syntheticConfig, syntheticEvals } from "./helpers.js";
+import { score, tempProject, writeFixture, syntheticConfig, syntheticEvals } from "./helpers.js";
 
 const fixtureProject = resolve("fixtures/projects/release-notes-alpha");
 const fixtureResponse = resolve("fixtures/expected/determinization/release-notes-alpha/analysis-response.json");
@@ -235,6 +235,49 @@ test("post-run selection chooses the highest scored iteration with deterministic
   });
   expect(result.selectedSkillSource).toBe("best_iteration");
   expect(result.selectedSkillDir).toBe(join(root, "workspace", "iterations", "1", "skill"));
+});
+
+test("post-run selection skips an iteration in which an eval scored below its baseline", async () => {
+  const root = await tempProject("det-selection-regressed-");
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  await mkdir(join(root, "seed-skill"));
+  await writeFile(join(root, "seed-skill", "SKILL.md"), "# Seed\n");
+  const evalCase = syntheticEvals.evals[0];
+  const writeScore = async (directory: string, total: number) => {
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, "scores-0.json"),
+      JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", total))
+    );
+  };
+  await writeScore(join(root, "workspace", "baseline"), 0.5);
+  // Iteration 1 has the higher aggregate in its summary, but its eval fell below the baseline's 0.5.
+  for (const [iteration, normalizedScore, evalTotal] of [
+    [1, 0.9, 0.4],
+    [2, 0.7, 0.7]
+  ] as const) {
+    const iterationDir = join(root, "workspace", "iterations", String(iteration));
+    await mkdir(join(iterationDir, "skill"), { recursive: true });
+    await writeFile(join(iterationDir, "skill", "SKILL.md"), `# Iteration ${iteration}\n`);
+    await writeFile(join(iterationDir, "summary.json"), JSON.stringify({ overall: { normalizedScore } }));
+    await writeScore(iterationDir, evalTotal);
+  }
+  const run = async () =>
+    runDeterminizationReport({
+      projectRoot: root,
+      catalogRoot,
+      outputRoot: await tempProject("det-selection-regressed-output-"),
+      transport: new StaticDeterminizationTransport({ schema_version: "1.0.0", opportunities: [] })
+    });
+
+  const result = await run();
+  expect(result.selectedSkillSource).toBe("best_iteration");
+  expect(result.selectedSkillDir).toBe(join(root, "workspace", "iterations", "2", "skill"));
+
+  // When every iteration regressed, selection falls back to the origin skill.
+  await writeScore(join(root, "workspace", "iterations", "2"), 0.1);
+  const fallback = await run();
+  expect(fallback.selectedSkillSource).toBe("origin_skill");
 });
 
 test("direct-model and Flue transports preserve their role boundary", async () => {

@@ -56,7 +56,8 @@ function scoreFileIndex(file: string): number {
   return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
 }
 
-function parseScoreFile(raw: unknown, filePath: string): EvalScore[] {
+/** Parses one `scores-N.json`: a current score, a legacy imported score, or a list of either. */
+export function parseScoreFile(raw: unknown, filePath: string): EvalScore[] {
   if (Array.isArray(raw)) {
     return raw.map((item, index) => parseBaselineScore(item, `${filePath}[${index}]`));
   }

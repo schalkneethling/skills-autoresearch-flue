@@ -1,3 +1,5 @@
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { validateConfiguredFlueRoles } from "../packages/skills-autoresearch/src/flue-roles.js";
 import { loadProject, trackForEval } from "../packages/skills-autoresearch/src/project.js";
 import { resolveModel } from "../packages/skills-autoresearch/src/model.js";
@@ -77,4 +79,46 @@ test("requires judge and skill builder role keys", async () => {
       ["eval-judge", "skill-builder", "task-producer"]
     )
   ).toThrow(/missing required fields: roles\.judge, roles\.skill_builder/);
+});
+
+function evalsWithInputFiles(inputFiles: string[]) {
+  return { evals: [{ ...syntheticEvals.evals[0], input_files: inputFiles }] };
+}
+
+test("loadProject accepts declared input files that exist under input/", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, evalsWithInputFiles(["notes-001/CHANGELOG.md"]));
+  await mkdir(join(root, "input", "notes-001"), { recursive: true });
+  await writeFile(join(root, "input", "notes-001", "CHANGELOG.md"), "Added parser\n");
+
+  const project = await loadProject(root);
+
+  expect(project.evals.evals[0].input_files).toEqual(["notes-001/CHANGELOG.md"]);
+});
+
+test("loadProject rejects missing, escaping, duplicate, and linked input files before any model call", async () => {
+  const missing = await tempProject();
+  await writeFixture(missing, syntheticConfig, evalsWithInputFiles(["absent.md"]));
+  await expect(loadProject(missing)).rejects.toThrow(
+    'Eval "notes-001" declares an input file that does not exist: input/absent.md'
+  );
+
+  const escaping = await tempProject();
+  await writeFixture(escaping, syntheticConfig, evalsWithInputFiles(["../config.json"]));
+  await expect(loadProject(escaping)).rejects.toThrow('Eval "notes-001" input_files entry escapes input/');
+
+  const duplicate = await tempProject();
+  await writeFixture(duplicate, syntheticConfig, evalsWithInputFiles(["a.md", "./a.md"]));
+  await writeFile(join(duplicate, "input", "a.md"), "A\n");
+  await expect(loadProject(duplicate)).rejects.toThrow('Eval "notes-001" lists the input file more than once');
+
+  const linked = await tempProject();
+  await writeFixture(linked, syntheticConfig, evalsWithInputFiles(["link.md"]));
+  await symlink(join(linked, "config.json"), join(linked, "input", "link.md"));
+  await expect(loadProject(linked)).rejects.toThrow(/symlink/);
+
+  const directory = await tempProject();
+  await writeFixture(directory, syntheticConfig, evalsWithInputFiles(["nested"]));
+  await mkdir(join(directory, "input", "nested"));
+  await expect(loadProject(directory)).rejects.toThrow("is not a regular file: input/nested");
 });
