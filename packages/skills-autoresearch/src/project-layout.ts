@@ -17,6 +17,8 @@ export const JUDGE_TRANSCRIPTS = ["judge-flue-transcript.json", "judge-transcrip
 export const RUN_MANIFEST_FILE = "run-manifest.json";
 /** The verifier's verdict for one eval, written beside that eval's producer output. */
 export const VERIFIER_RESULT_FILE = "verifier-result.json";
+/** Holds runs 2 and later of a phase, one numbered directory each. Run 1 keeps the single-run layout. */
+export const REPEAT_RUNS_DIRECTORY = "repeat-runs";
 export const GENERATED_SKILL_FILES = ["RESEARCH.md", ...RESEARCH_TRANSCRIPTS] as const;
 
 export interface ProjectLayout {

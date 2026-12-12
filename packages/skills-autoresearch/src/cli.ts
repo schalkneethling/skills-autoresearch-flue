@@ -6,6 +6,7 @@ import { createLogger, Logger, LogLevel } from "./logger.js";
 import { AnthropicMessagesClient, anthropicClientLimits, ModelEvalAgent, ModelSkillResearcher } from "./model-agent.js";
 import { loadProject } from "./project.js";
 import { orchestrateBaseline, OrchestrateOptions, RunEvent } from "./orchestrator.js";
+import type { RunStats } from "./repeat-runs.js";
 import { createRunLog } from "./run-log.js";
 import { normalizeRunOptions, parseBudgetUsd, RunOptions } from "./run-options.js";
 import { determinizationUsage, runDeterminizationCli } from "./determinization/cli.js";
@@ -224,10 +225,26 @@ export function writeEvents(events: RunEvent[], logger: Logger): void {
   }
 }
 
-function phaseLabel(event: { phase: "baseline" | "iteration" | "evaluation"; iteration?: number }): string {
-  if (event.phase === "baseline") return "Baseline";
-  if (event.phase === "evaluation") return "Evaluation";
-  return `Iteration ${event.iteration}`;
+function phaseLabel(event: {
+  phase: "baseline" | "iteration" | "evaluation";
+  iteration?: number;
+  run?: number;
+}): string {
+  const run = event.run === undefined ? "" : ` run ${event.run}`;
+  if (event.phase === "baseline") return `Baseline${run}`;
+  if (event.phase === "evaluation") return `Evaluation${run}`;
+  return `Iteration ${event.iteration}${run}`;
+}
+
+/** The mean score, followed by its spread across runs when each eval ran more than once. */
+function formatScore(stats: RunStats): string {
+  const score = stats.overall.mean.toFixed(3);
+  if (stats.runs === 1) return score;
+  const noisiest = [...stats.evals].sort((left, right) => right.stddev - left.stddev)[0];
+  const spread = `mean of ${stats.runs} runs, standard deviation ${stats.overall.stddev.toFixed(3)}`;
+  return noisiest && noisiest.stddev > 0
+    ? `${score} (${spread}; widest spread: ${noisiest.evalId}, scores ${noisiest.scores.join(", ")})`
+    : `${score} (${spread})`;
 }
 
 export function formatEvent(event: RunEvent): { level: LogLevel; message: string } {
@@ -289,12 +306,12 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
     case "evaluation-scored":
       return {
         level: "log",
-        message: `Evaluation "${event.label}" score: ${event.aggregate.overall.normalizedScore.toFixed(3)}`
+        message: `Evaluation "${event.label}" score: ${formatScore(event.stats)}`
       };
     case "aggregated":
       return {
         level: "log",
-        message: `Aggregated score: ${event.aggregate.overall.normalizedScore.toFixed(3)}`
+        message: `Aggregated score: ${formatScore(event.stats)}`
       };
     case "research-loop-ready":
       return {
@@ -336,7 +353,7 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
     case "iteration-scored":
       return {
         level: "log",
-        message: `Iteration ${event.iteration} score: ${event.aggregate.overall.normalizedScore.toFixed(3)}`
+        message: `Iteration ${event.iteration} score: ${formatScore(event.stats)}`
       };
     case "baseline-target-score-reached":
       return {
@@ -352,6 +369,13 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
       return {
         level: "warn",
         message: `Target score met at iteration ${event.iteration}, but ${event.regressions.length} eval(s) regressed from baseline`
+      };
+    case "target-score-within-noise-of-baseline":
+      return {
+        level: "warn",
+        message:
+          `Target score met at iteration ${event.iteration}, but ${event.normalizedScore.toFixed(3)} is not ahead of ` +
+          `the baseline's ${event.baselineScore.toFixed(3)} by the noise margin of ${event.noiseMargin}`
       };
     case "max-iterations-reached":
       return {

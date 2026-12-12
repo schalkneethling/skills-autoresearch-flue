@@ -10,7 +10,16 @@ import {
   type ModelConfig,
   type ProjectConfig
 } from "../schemas.js";
-import { findScoreRegressions } from "../score.js";
+import {
+  beatsBaseline,
+  computeRunStats,
+  findScoreRegressions,
+  noiseMargin,
+  replacesBest,
+  repeatRunScoreDir,
+  runsPerEval,
+  type RunStats
+} from "../repeat-runs.js";
 import { parseScoreFile } from "../baseline.js";
 import { readBoundedRegularFile } from "../bounded-file.js";
 import { buildDeterminizationAnalysisPrompt } from "./analysis-prompt.js";
@@ -128,13 +137,35 @@ async function readScoreFiles(directory: string): Promise<EvalScore[]> {
 }
 
 /**
- * Picks the highest-scoring iteration in which no eval scored below its
- * baseline, which is the rule the research run uses for its best skill.
+ * Reads every run of a phase. Returns "unscored" when the phase has no score
+ * files at all, and "incomplete" when a later run is missing or scores
+ * different evals than run 1.
  */
-async function selectBestIteration(projectRoot: string): Promise<string | undefined> {
+async function readRunStats(phaseDir: string, config: ProjectConfig): Promise<RunStats | "unscored" | "incomplete"> {
+  const scores: EvalScore[][] = [];
+  for (let run = 1; run <= runsPerEval(config); run++) {
+    const runScores = await readScoreFiles(repeatRunScoreDir(phaseDir, run));
+    if (runScores.length === 0) return run === 1 ? "unscored" : "incomplete";
+    scores.push(runScores);
+  }
+  try {
+    return computeRunStats(config, scores);
+  } catch {
+    return "incomplete";
+  }
+}
+
+/**
+ * Picks the iteration that the research run reports as its best skill: among
+ * iterations with no regressed eval that are ahead of the baseline, the first
+ * one, replaced by a later one only when that is ahead by more than the noise
+ * margin or reaches the target.
+ */
+async function selectBestIteration(projectRoot: string, config: ProjectConfig): Promise<string | undefined> {
   const layout = projectLayout(projectRoot);
   const iterationsDir = layout.iterationsDir;
-  const baselineScores = await readScoreFiles(layout.baselineDir);
+  const baseline = await readRunStats(layout.baselineDir, config);
+  if (baseline === "incomplete") return undefined;
   let entries;
   try {
     entries = await readdir(iterationsDir, { withFileTypes: true });
@@ -154,15 +185,25 @@ async function selectBestIteration(projectRoot: string): Promise<string | undefi
       };
       const score = summary.overall?.normalizedScore;
       if (typeof score !== "number" || !Number.isFinite(score)) continue;
-      const iterationScores = await readScoreFiles(join(iterationsDir, entry.name));
-      if (findScoreRegressions(baselineScores, iterationScores).length > 0) continue;
+      const stats = await readRunStats(join(iterationsDir, entry.name), config);
+      if (stats === "incomplete") continue;
+      // Without scores on both sides there is nothing to compare, so the summary's score alone decides.
+      if (stats !== "unscored" && baseline !== "unscored") {
+        if (findScoreRegressions(baseline, stats, noiseMargin(config)).length > 0) continue;
+        if (!beatsBaseline(stats, baseline, noiseMargin(config))) continue;
+      }
       candidates.push({ iteration, score, dir });
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
   }
-  candidates.sort((left, right) => right.score - left.score || left.iteration - right.iteration);
-  return candidates[0]?.dir;
+  // Walks the iterations in the order the research run scored them, replacing the best by the same rule.
+  candidates.sort((left, right) => left.iteration - right.iteration);
+  let best: (typeof candidates)[number] | undefined;
+  for (const candidate of candidates) {
+    if (replacesBest(candidate.score, best?.score, noiseMargin(config), config.target_score)) best = candidate;
+  }
+  return best?.dir;
 }
 
 async function selectSkill(projectRoot: string, config: ProjectConfig, explicit?: string): Promise<SelectedSkill> {
@@ -171,7 +212,7 @@ async function selectSkill(projectRoot: string, config: ProjectConfig, explicit?
     if (!(await regularFile(join(dir, "SKILL.md")))) throw new Error(`Selected skill has no regular SKILL.md: ${dir}`);
     return { dir, source: "explicit" };
   }
-  const best = await selectBestIteration(projectRoot);
+  const best = await selectBestIteration(projectRoot, config);
   if (best) return { dir: best, source: "best_iteration" };
   const configured = config.origin_skill ?? "seed-skill";
   const dir = resolve(projectRoot, configured);

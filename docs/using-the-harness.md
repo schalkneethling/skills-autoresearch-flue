@@ -152,6 +152,8 @@ Important fields:
 - `target_score`: normalized score required to stop early.
 - `max_iterations`: maximum candidate-improvement attempts.
 - `max_concurrency`: maximum eval cases to run at the same time. This changes parallelism, not the total number of planned calls.
+- `runs_per_eval`: optional, an integer from 1 to 20, default 1. How many times the baseline, each research iteration and each `evaluate` run produce and judge every eval. Scores are then compared by their mean. See [Scoring Noise](#scoring-noise).
+- `noise_margin`: optional, a number from 0 to 1, default 0. How far apart two scores must be before the harness treats the difference as real. See [Scoring Noise](#scoring-noise).
 - `budget_usd`: optional observed-cost cap. The harness stops before starting more model calls once observed cost reaches this amount. A run refuses to start when it cannot price a model it would call; see [Cost Preview And Budget](#cost-preview-and-budget).
 - `model_limits`: optional limits for the direct Anthropic client (`--model-client anthropic`). `max_output_tokens` (default 4096) is the most output tokens one response may use; `request_timeout_seconds` (default 60, at most 2147483) is how long one request may take. Raise both when a producer writes large files: a response that hits the token limit stops the run with an error that names this field. Flue runs ignore `model_limits`, because Flue takes each model's output limit from its own model registry.
 - `verifier`: optional deterministic check that runs on every eval's producer output and can cap its score. See [Verifier](#verifier).
@@ -229,12 +231,14 @@ The Flue path is model-backed and requires the configured Anthropic credentials.
 Before model-backed work starts, the harness emits a cost preview with the maximum planned model-call count by role:
 
 ```text
-baseline producer calls = eval count when generating a fresh baseline
-baseline judge calls = eval count when generating a fresh baseline
+baseline producer calls = eval count * runs_per_eval when generating a fresh baseline
+baseline judge calls = eval count * runs_per_eval when generating a fresh baseline
 researcher calls = max_iterations when runResearch is true
-iteration producer calls = eval count * max_iterations when runResearch is true
-iteration judge calls = eval count * max_iterations when runResearch is true
+iteration producer calls = eval count * runs_per_eval * max_iterations when runResearch is true
+iteration judge calls = eval count * runs_per_eval * max_iterations when runResearch is true
 ```
+
+`runs_per_eval` defaults to 1. Raising it multiplies producer and judge calls, and so their cost, but not researcher calls.
 
 Imported baseline smoke runs with `withBaseline:true` plan no baseline producer or judge calls. `max_concurrency` controls how many evals can run at once; it does not reduce the number of producer or judge calls.
 
@@ -619,7 +623,7 @@ Use it to answer questions the research loop cannot: how the seed skill scores b
 - `--label <name>` names the result directory. It defaults to the skill directory's name. Each label can be used once, so pass a new label to score the same skill again, for example `--label seed-run-2`.
 - `--budget-usd <amount>` caps observed spend.
 
-The command makes one producer call and one judge call per eval. It writes:
+The command makes one producer call and one judge call per eval for each of the `runs_per_eval` runs. It writes:
 
 ```text
 workspace/evaluations/<label>/
@@ -630,7 +634,7 @@ workspace/evaluations/<label>/
   cost-summary.json
 ```
 
-`evaluate` does not read or change `workspace/baseline/` or `workspace/iterations/`, and `--with-cleanup` leaves `workspace/evaluations/` in place. To compare a skill with the no-skill baseline, compare `workspace/evaluations/<label>/summary.json` with `workspace/baseline/summary.json`. Each eval runs once, so treat small differences between two results as noise.
+`evaluate` does not read or change `workspace/baseline/` or `workspace/iterations/`, and `--with-cleanup` leaves `workspace/evaluations/` in place. To compare a skill with the no-skill baseline, compare `workspace/evaluations/<label>/summary.json` with `workspace/baseline/summary.json`. With the default of one run per eval, treat small differences between two results as noise. Set `runs_per_eval` to compare means instead, as described under [Scoring Noise](#scoring-noise).
 
 The command refuses to start when the label already exists. It does not support `--resume`: after an interrupted run, move the partial directory aside and run again.
 
@@ -667,6 +671,76 @@ When research proceeds, the run stops when either:
 
 The run reports the highest-scoring iteration as the best skill, counting only iterations in which no eval scored below its baseline `total_score`. When every iteration regressed at least one eval, the run reports no best skill and its final score is the baseline score. Each iteration's regressions are listed in the run result.
 
+Those rules describe the defaults, where each eval runs once and any difference counts. [Scoring Noise](#scoring-noise) describes how `runs_per_eval` and `noise_margin` change them.
+
+### Scoring Noise
+
+The producer and the judge are models, so the same skill scores differently from one run to the next. With one run per eval, the harness cannot tell a real change from that variation: a good candidate is rejected because one eval happened to score a point lower, or a candidate that changed nothing is accepted because it happened to score higher.
+
+Two settings in `config.json` address this:
+
+```json
+{
+  "runs_per_eval": 3,
+  "noise_margin": 0.03
+}
+```
+
+`runs_per_eval` repeats every eval that many times in the baseline, in each iteration and in `evaluate`. Every comparison then uses the mean of those runs. `noise_margin` is a fraction of the maximum score: `0.03` means 3% of it.
+
+| Decision                                     | Rule                                                                                                                                                     |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An eval regressed                            | Its mean fell below its baseline mean by more than the allowance described below.                                                                        |
+| An iteration is accepted                     | No eval regressed, and its mean `normalizedScore` is at least the baseline's plus `noise_margin`.                                                        |
+| An accepted iteration becomes the best skill | It is the first accepted iteration, or its mean `normalizedScore` is ahead of the best so far by more than `noise_margin`, or it reaches `target_score`. |
+| The run stops at the target                  | An accepted iteration's mean `normalizedScore` is at least `target_score`. That iteration is the best skill.                                             |
+
+The allowance for one eval has two parts:
+
+```text
+allowance = noise_margin × max_score
+          + sqrt(baseline stddev² / runs + candidate stddev² / runs)
+```
+
+The second part is the standard error of the difference between the two means: how far apart two means of that many runs are expected to land by chance. It shrinks as `runs_per_eval` grows, and a candidate whose own runs disagree widely gains little from it, so it cannot hide a large drop.
+
+For example, an eval with a `max_score` of 12 scored 8, 9 and 10 in the baseline: a mean of 9 with a standard deviation of 1. The candidate's three runs also have a standard deviation of 1. With `noise_margin` at `0.03`, the allowance is 0.03 × 12 + sqrt(1/3 + 1/3) = 0.36 + 0.82 = 1.18, so the candidate regresses this eval only when its mean falls below 7.82.
+
+The standard deviation is the sample standard deviation of the eval's total score across runs. With one run it is 0, so with the defaults (`runs_per_eval` 1, `noise_margin` 0) the allowance is 0 and the rules are the ones described above: any drop in an eval is a regression, and an iteration with no regression is accepted without comparing its overall score with the baseline's.
+
+When an iteration meets `target_score` without being ahead of the baseline by `noise_margin`, the run reports `target-score-within-noise-of-baseline` and continues. A baseline that scores above `1 - noise_margin` therefore cannot be beaten, so no iteration is accepted; lower the margin for such a project.
+
+Run 1 keeps the layout of a single run. Each later run adds a directory with the same contents:
+
+```text
+workspace/baseline/
+  scores-<n>.json                      run 1
+  <eval-id>/
+  summary.json
+  repeat-runs/2/scores-<n>.json        run 2
+  repeat-runs/2/<eval-id>/
+
+workspace/iterations/1/                and workspace/evaluations/<label>/
+  scores-<n>.json                      run 1
+  outputs/<eval-id>/
+  summary.json
+  repeat-runs/2/scores-<n>.json        run 2
+  repeat-runs/2/outputs/<eval-id>/
+```
+
+With more than one run, every score in `summary.json` is a mean, and a `repeat_runs` block records the detail: each eval's score in every run with its `mean` and `stddev`, and the whole eval set's normalized score in every run. The terminal output shows the mean, its standard deviation, and the eval whose scores were furthest apart. An eval with a wide spread is worth reading: its task or rubric may leave too much to the judge.
+
+Things to know:
+
+- The researcher reads the judge feedback of run 1 only, and its prompt lists every eval whose run 1 score fell below the baseline's run 1 score, even when the means show no regression. The aggregate it is given holds the means and the `repeat_runs` block.
+- `--resume` recovers each run separately, so an interrupted run 3 does not repeat runs 1 and 2.
+- `--with-baseline` requires the baseline to hold exactly as many runs as `runs_per_eval`. After changing the setting, generate a new baseline.
+- File-backed scores (`--score-dir`) are read once per call for each eval, so with repeat runs `<eval-id>-<n>.json` is the eval's nth run across the whole command, not its nth phase.
+- Changing either setting changes `config.json`, so `--resume` refuses to continue a run that started with other values. See [Run manifest](#run-manifest).
+- No eval may have the id `repeat-runs`.
+
+As a starting point, a measurement of one project with this harness found that the aggregate score of two identical single runs differed by up to about 0.055. Three runs per eval with a `noise_margin` of `0.03` suited that project. Measure your own with `evaluate`: score one skill several times under different labels and compare the results.
+
 ### Score checks
 
 The harness rejects a score before persisting it when its numbers disagree. A score must name the configured eval, eval type and track; carry each configured scoring dimension exactly once with the configured `max_score`; keep each dimension's `score` at or below its `max_score`; have a `max_score` equal to the sum of the configured dimensions; and have a `total_score` equal to the sum of its dimension scores. The same checks apply to a fresh judge response, a file-backed score, and a score reused by `--resume`. A hand-assembled baseline imported with `smoke` or `research` is not checked this way, because legacy baselines use a different scoring shape.
@@ -696,7 +770,7 @@ Key questions:
 - Did the score improve over baseline for the right reason?
 - Do transcripts avoid leaking secret values?
 
-## Repeat Runs
+## Resume An Interrupted Run
 
 Use resume mode after a provider error, network failure, quota limit, or interrupted process:
 

@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import * as v from "valibot";
 import { readPackageVersion } from "./package-resources.js";
 import { ProjectInputs } from "./project.js";
-import { projectLayout } from "./project-layout.js";
+import { projectLayout, REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
+import { repeatRunScoreDir, runsPerEval } from "./repeat-runs.js";
 import { parseWithSchema } from "./schemas.js";
 
 /**
@@ -59,9 +60,13 @@ export async function createRunManifest(sources: RunManifestSources): Promise<Ru
     }
     // Research compares every candidate with the baseline scores, so they are an input too.
     const baselineDir = projectLayout(project.root).baselineDir;
-    for (const name of await listDirectory(baselineDir)) {
-      if (/^scores-\d+\.json$/u.test(name)) {
-        fingerprints[`workspace/baseline/${name}`] = await hashFile(join(baselineDir, name));
+    for (let run = 1; run <= runsPerEval(project.config); run++) {
+      const runDir = repeatRunScoreDir(baselineDir, run);
+      const label = run === 1 ? "workspace/baseline" : `workspace/baseline/${REPEAT_RUNS_DIRECTORY}/${run}`;
+      for (const name of await listDirectory(runDir)) {
+        if (/^scores-\d+\.json$/u.test(name)) {
+          fingerprints[`${label}/${name}`] = await hashFile(join(runDir, name));
+        }
       }
     }
   }

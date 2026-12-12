@@ -280,6 +280,74 @@ test("post-run selection skips an iteration in which an eval scored below its ba
   expect(fallback.selectedSkillSource).toBe("origin_skill");
 });
 
+test("post-run selection compares the means of repeated runs and skips an iteration with a missing run", async () => {
+  const root = await tempProject("det-selection-repeat-");
+  await writeFixture(root, { ...syntheticConfig, runs_per_eval: 2 }, syntheticEvals);
+  await mkdir(join(root, "seed-skill"));
+  await writeFile(join(root, "seed-skill", "SKILL.md"), "# Seed\n");
+  const evalCase = syntheticEvals.evals[0];
+  // Writes one score per run: run 1 in the phase directory, run 2 in repeat-runs/2.
+  const writeRuns = async (phaseDir: string, totals: number[]) => {
+    for (const [index, total] of totals.entries()) {
+      const directory = index === 0 ? phaseDir : join(phaseDir, "repeat-runs", String(index + 1));
+      await mkdir(directory, { recursive: true });
+      await writeFile(
+        join(directory, "scores-0.json"),
+        JSON.stringify(score(evalCase.id, evalCase.eval_type, "summarise", total))
+      );
+    }
+  };
+  await writeRuns(join(root, "workspace", "baseline"), [0.4, 0.6]);
+  // Iteration 1: run 1 is below the baseline's run 1, but its mean of 0.6 beats the baseline's 0.5.
+  // Iteration 2: the higher summary score, but run 2 was never scored.
+  for (const [iteration, normalizedScore, totals] of [
+    [1, 0.6, [0.3, 0.9]],
+    [2, 0.9, [0.9]]
+  ] as const) {
+    const iterationDir = join(root, "workspace", "iterations", String(iteration));
+    await mkdir(join(iterationDir, "skill"), { recursive: true });
+    await writeFile(join(iterationDir, "skill", "SKILL.md"), `# Iteration ${iteration}\n`);
+    await writeFile(join(iterationDir, "summary.json"), JSON.stringify({ overall: { normalizedScore } }));
+    await writeRuns(iterationDir, [...totals]);
+  }
+
+  const result = await runDeterminizationReport({
+    projectRoot: root,
+    catalogRoot,
+    outputRoot: await tempProject("det-selection-repeat-output-"),
+    transport: new StaticDeterminizationTransport({ schema_version: "1.0.0", opportunities: [] })
+  });
+
+  expect(result.selectedSkillSource).toBe("best_iteration");
+  expect(result.selectedSkillDir).toBe(join(root, "workspace", "iterations", "1", "skill"));
+});
+
+test("post-run selection keeps the earlier iteration when a later gain is inside the noise margin", async () => {
+  const root = await tempProject("det-selection-margin-");
+  await writeFixture(root, { ...syntheticConfig, noise_margin: 0.03, target_score: 0.95 }, syntheticEvals);
+  await mkdir(join(root, "seed-skill"));
+  await writeFile(join(root, "seed-skill", "SKILL.md"), "# Seed\n");
+  // The research run reports iteration 1 as best here, because 0.86 is not ahead of 0.85 by more than 0.03.
+  for (const [iteration, normalizedScore] of [
+    [1, 0.85],
+    [2, 0.86]
+  ] as const) {
+    const iterationDir = join(root, "workspace", "iterations", String(iteration));
+    await mkdir(join(iterationDir, "skill"), { recursive: true });
+    await writeFile(join(iterationDir, "skill", "SKILL.md"), `# Iteration ${iteration}\n`);
+    await writeFile(join(iterationDir, "summary.json"), JSON.stringify({ overall: { normalizedScore } }));
+  }
+
+  const result = await runDeterminizationReport({
+    projectRoot: root,
+    catalogRoot,
+    outputRoot: await tempProject("det-selection-margin-output-"),
+    transport: new StaticDeterminizationTransport({ schema_version: "1.0.0", opportunities: [] })
+  });
+
+  expect(result.selectedSkillDir).toBe(join(root, "workspace", "iterations", "1", "skill"));
+});
+
 test("direct-model and Flue transports preserve their role boundary", async () => {
   const model = { provider: "anthropic" as const, name: "claude-sonnet-4-6" };
   const request = { system: "system", prompt: "prompt", model };
