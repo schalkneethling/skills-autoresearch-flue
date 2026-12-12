@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createLogger } from "../logger.js";
 import { AnthropicMessagesClient, anthropicClientLimits } from "../model-agent.js";
-import { loadProject } from "../project.js";
+import { loadProjectConfig } from "../project.js";
 import { resumeDeterminizationReport, runDeterminizationReport } from "./run.js";
 import { DirectModelDeterminizationTransport, StaticDeterminizationTransport } from "./transport.js";
 
@@ -66,11 +66,7 @@ export async function runDeterminizationCli(argv: string[]): Promise<void> {
     ? new StaticDeterminizationTransport(await readRecordedResponse(parsed.values["response-file"]))
     : parsed.values.resume
       ? undefined
-      : new DirectModelDeterminizationTransport(
-          new AnthropicMessagesClient(
-            anthropicClientLimits((await loadProject(resolve(parsed.values.project ?? process.cwd()))).config)
-          )
-        );
+      : await directModelTransport(resolve(parsed.values.project ?? process.cwd()));
   const logger = createLogger();
   if (!parsed.values.json) {
     const plannedCalls = transport?.makesModelCall ? 1 : 0;
@@ -106,4 +102,13 @@ async function readRecordedResponse(path: string): Promise<unknown> {
   } catch (error) {
     throw new Error(`Cannot read --response-file JSON: ${resolvedPath}`, { cause: error });
   }
+}
+
+/**
+ * The client and the transport each enforce a timeout, so the configured one goes to both.
+ * Only config.json is read: a determinization project needs no eval files.
+ */
+async function directModelTransport(projectRoot: string): Promise<DirectModelDeterminizationTransport> {
+  const limits = anthropicClientLimits(await loadProjectConfig(projectRoot));
+  return new DirectModelDeterminizationTransport(new AnthropicMessagesClient(limits), limits.timeoutMs);
 }

@@ -810,6 +810,27 @@ async function inspectConfiguredScores(
               (project.config.verifier ? " and verifier verdict" : "")
           );
         }
+      } else if (project.config.verifier) {
+        // No judge transcript (a custom agent writes none). The verdict must still match the
+        // producer output on disk, so rebuild the score from the judge total the score records.
+        const judgeTotal = artifact.value.verification?.judge_total_score;
+        if (judgeTotal === undefined) {
+          throw new Error(
+            `Cannot resume score ${index} for eval "${evalCase.id}": a verifier is configured, but the persisted score records no verifier verdict`
+          );
+        }
+        const expected = await applyVerifier(
+          {
+            ...verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
+            mode: "reuse-only"
+          },
+          { ...artifact.value, total_score: judgeTotal }
+        );
+        if (!isDeepStrictEqual(artifact.value, expected)) {
+          throw new Error(
+            `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match the verifier verdict`
+          );
+        }
       }
       return artifact.value;
     })

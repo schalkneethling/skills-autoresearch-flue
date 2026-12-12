@@ -111,3 +111,19 @@ test("role instructions refuse an oversized or linked role file", async () => {
   expect(instructions).not.toHaveProperty("eval-judge");
   expect(JSON.stringify(instructions)).not.toContain("Outside text.");
 });
+
+test("an empty role file in roles/ still wins over .flue/roles/, and a role may share a name with an Object member", async () => {
+  const root = await tempProject();
+  const config = { ...syntheticConfig, roles: { ...syntheticConfig.roles, judge: "constructor" } };
+  await writeFixture(root, config, syntheticEvals);
+  await mkdir(join(root, ".flue", "roles"), { recursive: true });
+  await writeFile(join(root, "roles", "task-producer.md"), "---\nname: task-producer\n---\n");
+  await writeFile(join(root, ".flue", "roles", "task-producer.md"), "Shadowed producer text.\n");
+  await writeFile(join(root, "roles", "constructor.md"), "Judge strictly.\n");
+
+  const instructions = await loadRoleInstructions(root, config);
+
+  expect(instructions["task-producer"]).toBeUndefined();
+  expect(instructions.constructor).toBe("Judge strictly.");
+  expect(instructions.toString).toBeUndefined();
+});

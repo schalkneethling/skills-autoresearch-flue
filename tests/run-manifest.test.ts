@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { orchestrateBaseline, SkillResearcher } from "../packages/skills-autoresearch/src/orchestrator.js";
 import { loadProject } from "../packages/skills-autoresearch/src/project.js";
@@ -172,4 +172,19 @@ test("resuming a run that predates manifests records the current inputs and says
 
   expect(manifestStatuses(resumed.events)).toEqual(["recorded-without-verification"]);
   await expect(readFile(manifestPath, "utf8")).resolves.toContain('"kind": "baseline"');
+});
+
+test("a linked input file is fingerprinted by its target's contents, so editing the target is detected", async () => {
+  const { root } = await projectWithSeed();
+  const target = join(root, "shared-guide.md");
+  await writeFile(target, "Version A\n");
+  await symlink(target, join(root, "reference", "guide.md"));
+  const project = await loadProject(root);
+
+  const before = await createRunManifest({ kind: "baseline", project });
+  await writeFile(target, "Version B\n");
+  const after = await createRunManifest({ kind: "baseline", project });
+
+  expect(before.fingerprints["reference/guide.md"]).toBeDefined();
+  expect(after.fingerprints["reference/guide.md"]).not.toBe(before.fingerprints["reference/guide.md"]);
 });

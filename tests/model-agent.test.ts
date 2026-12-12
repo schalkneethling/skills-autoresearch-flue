@@ -12,6 +12,7 @@ import {
   ModelSkillResearcher,
   ModelRequest,
   parseModelProduceResponse,
+  TruncatedModelResponseError,
   readGuidanceLedger,
   parseSkillResearchPatch,
   validateChangedScripts,
@@ -22,6 +23,8 @@ import { createEvalSandbox } from "../packages/skills-autoresearch/src/sandbox.j
 import { trackForEval } from "../packages/skills-autoresearch/src/project.js";
 import { score, syntheticConfig, syntheticEvals, tempProject, writeFixture } from "./helpers.js";
 import { loadProject } from "../packages/skills-autoresearch/src/project.js";
+import { createModelCallPreview, ModelRunCostTracker } from "../packages/skills-autoresearch/src/cost.js";
+import { ProjectConfigSchema, parseWithSchema } from "../packages/skills-autoresearch/src/schemas.js";
 
 class MemoryModelClient implements ModelClient {
   requests: ModelRequest[] = [];
@@ -933,4 +936,48 @@ test("buildResearchModelRequest stops on a symlinked directory in the guidance s
       }
     })
   ).rejects.toThrow(/Mounted directory must not contain a symlink: seed-reference[/\\]linked-references/u);
+});
+
+test("model_limits rejects a timeout longer than a timer can hold", () => {
+  const parse = (seconds: number) =>
+    parseWithSchema(
+      ProjectConfigSchema,
+      { ...syntheticConfig, model_limits: { request_timeout_seconds: seconds } },
+      "config.json"
+    );
+  expect(parse(2_147_483).model_limits?.request_timeout_seconds).toBe(2_147_483);
+  expect(() => parse(2_147_484)).toThrow();
+});
+
+test("a response cut off at the output limit is still counted toward the run's cost", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const project = await loadProject(root);
+  const evalCase = syntheticEvals.evals[0];
+  const usage = { inputTokens: 1200, outputTokens: 512 };
+  const client: ModelClient = {
+    async complete() {
+      throw new TruncatedModelResponseError("cut off", usage);
+    }
+  };
+  const costTracker = new ModelRunCostTracker(createModelCallPreview(project, { withBaseline: false }));
+
+  await expect(
+    new ModelEvalAgent(client).run({
+      evalCase,
+      track: trackForEval(syntheticConfig, evalCase.eval_type),
+      role: "task-producer",
+      model: { provider: "anthropic", name: "claude-sonnet-4-6" },
+      costTracker,
+      sandbox: createEvalSandbox({
+        evalId: evalCase.id,
+        inputDir: join(root, "input"),
+        referenceDir: join(root, "reference"),
+        evalsDir: join(root, "evals"),
+        outputDir: join(root, "out")
+      })
+    })
+  ).rejects.toThrow("cut off");
+
+  expect(costTracker.summary().actual.totalCalls).toBe(1);
 });

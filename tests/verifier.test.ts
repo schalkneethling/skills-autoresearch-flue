@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   ModelClient,
@@ -262,4 +262,66 @@ test("the research prompt names evals whose output failed the verifier", async (
 
   expect(promptFor([failed])).toContain("- notes-001: judge total 0.8/1, capped to 0. Verifier exited with code 1.");
   expect(promptFor([judged])).not.toContain("Verifier failures:");
+});
+
+test("a verifier that exits 0 when asked to stop at its timeout still fails the verdict", async () => {
+  const { root, options } = await producedEval("Parser added.\n");
+  await writeFile(
+    join(root, "stubborn.mjs"),
+    'process.on("SIGTERM", () => process.exit(0));\nsetTimeout(() => {}, 60_000);\n'
+  );
+
+  const verified = await applyVerifier(
+    { ...options, verifier: { ...verifier, command: ["node", "stubborn.mjs"], timeout_seconds: 1 } },
+    judged
+  );
+
+  expect(verified.verification).toMatchObject({ passed: false, detail: "Verifier timed out." });
+}, 20_000);
+
+test("producer output at a path the harness reserves is refused before the verifier runs", async () => {
+  for (const path of ["verifier-result.json", ".phase-workspaces/verifier/output/report.txt"]) {
+    const { evalOutputDir, options } = await producedEval("Mentions risk.\n");
+    await mkdir(join(evalOutputDir, path, ".."), { recursive: true });
+    await writeFile(join(evalOutputDir, path), "{}");
+    await writeFile(
+      join(evalOutputDir, "producer-transcript.json"),
+      JSON.stringify({
+        request: { phase: "producer eval notes-001" },
+        response: JSON.stringify({
+          output_files: [
+            { path: "RESULT.md", contents: "Mentions risk.\n" },
+            { path, contents: "{}" }
+          ]
+        })
+      })
+    );
+
+    await expect(applyVerifier(options, judged)).rejects.toThrow(/uses a path the harness reserves/u);
+  }
+});
+
+test("resume checks the verifier verdict even when the judge transcript is gone", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, verifier }, syntheticEvals);
+  await writeFile(join(root, "verify.mjs"), VERIFY_SCRIPT);
+  const client = new QueueModelClient([
+    JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Parser added.\n" }] }),
+    JSON.stringify(judged)
+  ]);
+  await orchestrateBaseline({ projectRoot: root, agent: new ModelEvalAgent(client) });
+  const evalDir = join(root, "workspace", "baseline", "notes-001");
+  await rm(join(evalDir, "judge-transcript.json"));
+
+  // Unchanged artifacts still resume.
+  const resumed = await orchestrateBaseline({ projectRoot: root, resume: true });
+  expect(resumed.baselineScores[0].verification).toMatchObject({ passed: false, judge_total_score: 0.8 });
+
+  // An edited verdict no longer matches the persisted score.
+  const verdictPath = join(evalDir, "verifier-result.json");
+  const verdict = JSON.parse(await readFile(verdictPath, "utf8"));
+  await writeFile(verdictPath, JSON.stringify({ ...verdict, passed: true, exit_code: 0 }));
+  await expect(orchestrateBaseline({ projectRoot: root, resume: true })).rejects.toThrow(
+    "persisted score does not match the verifier verdict"
+  );
 });

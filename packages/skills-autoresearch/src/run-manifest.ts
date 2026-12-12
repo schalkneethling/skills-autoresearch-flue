@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, readFile, readlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, readlink, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as v from "valibot";
@@ -177,14 +177,31 @@ async function addTree(fingerprints: Record<string, string>, directory: string, 
     if (entry.isDirectory()) {
       await addTree(fingerprints, path, entryLabel);
     } else if (entry.isSymbolicLink()) {
-      // A link is fingerprinted by where it points, without following it out of the tree.
-      fingerprints[entryLabel] = createHash("sha256")
-        .update(`link:${await readlink(path)}`)
-        .digest("hex");
+      fingerprints[entryLabel] = await hashLink(path);
     } else if (entry.isFile()) {
       fingerprints[entryLabel] = await hashFile(path);
     }
   }
+}
+
+/**
+ * A link is fingerprinted by where it points and, when it points at a regular
+ * file, by that file's contents. The harness reads some inputs through links
+ * (for example a linked `evals/eval-cases.json`), so the link text alone would
+ * miss an edit to the target. A linked directory is not walked: the harness
+ * refuses links in every directory it reads into a prompt.
+ */
+async function hashLink(path: string): Promise<string> {
+  const hash = createHash("sha256").update(`link:${await readlink(path)}`);
+  let isFile = false;
+  try {
+    isFile = (await stat(path)).isFile();
+  } catch (error) {
+    // A dangling link has no contents to add.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (isFile) hash.update(`\0${await hashFile(path)}`);
+  return hash.digest("hex");
 }
 
 async function listDirectory(directory: string): Promise<string[]> {

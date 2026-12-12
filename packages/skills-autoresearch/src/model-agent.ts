@@ -59,6 +59,17 @@ export interface ModelCompletionResponse {
 
 export type ModelCompletion = string | ModelCompletionResponse;
 
+/** A response the provider cut off at the output token limit. It was still charged, so it carries its usage. */
+export class TruncatedModelResponseError extends Error {
+  constructor(
+    message: string,
+    readonly usage: ModelUsage
+  ) {
+    super(message);
+    this.name = "TruncatedModelResponseError";
+  }
+}
+
 export interface ModelClient {
   complete(request: ModelRequest): Promise<ModelCompletion>;
 }
@@ -171,25 +182,24 @@ export class AnthropicMessagesClient implements ModelClient {
       ?.filter((item) => item.type === "text" && typeof item.text === "string")
       .map((item) => item.text)
       .join("\n");
+    const usage: ModelUsage = {
+      inputTokens: body.usage?.input_tokens,
+      outputTokens: body.usage?.output_tokens,
+      cacheCreationInputTokens: body.usage?.cache_creation_input_tokens,
+      cacheReadInputTokens: body.usage?.cache_read_input_tokens
+    };
     if (body.stop_reason === "max_tokens") {
       // A cut-off response is incomplete JSON. Say so here, instead of failing later with a parse error.
-      throw new Error(
+      throw new TruncatedModelResponseError(
         `Anthropic response for ${request.phase ?? "model request"} was cut off at the ${this.#maxTokens} ` +
-          "output token limit. Raise model_limits.max_output_tokens in config.json."
+          "output token limit. Raise model_limits.max_output_tokens in config.json.",
+        usage
       );
     }
     if (!text) {
       throw new Error("Anthropic response did not include text content");
     }
-    return {
-      text,
-      usage: {
-        inputTokens: body.usage?.input_tokens,
-        outputTokens: body.usage?.output_tokens,
-        cacheCreationInputTokens: body.usage?.cache_creation_input_tokens,
-        cacheReadInputTokens: body.usage?.cache_read_input_tokens
-      }
-    };
+    return { text, usage };
   }
 }
 
@@ -276,7 +286,16 @@ async function completeTrackedModelRequest(
   tracker: SkillResearchRequest["costTracker"] | EvalAgentRequest["costTracker"]
 ): Promise<string> {
   tracker?.assertCanStartModelCall();
-  const completion = await client.complete(request);
+  let completion: ModelCompletion;
+  try {
+    completion = await client.complete(request);
+  } catch (error) {
+    if (error instanceof TruncatedModelResponseError) {
+      // The provider charged for the cut-off response, so its tokens still count toward the budget.
+      tracker?.recordModelCall({ role, phase: request.phase, model: request.model, usage: error.usage });
+    }
+    throw error;
+  }
   tracker?.recordModelCall({
     role,
     phase: request.phase,

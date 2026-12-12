@@ -25,9 +25,15 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** Reads and validates config.json alone: no eval files are required and nothing is created. */
+export async function loadProjectConfig(rootPath: string): Promise<ProjectConfig> {
+  const configJson = JSON.parse(await readFile(join(resolve(rootPath), "config.json"), "utf8")) as unknown;
+  return parseWithSchema(ProjectConfigSchema, configJson, "config.json");
+}
+
 export async function loadProject(rootPath: string): Promise<ProjectInputs> {
   const root = resolve(rootPath);
-  const configJson = JSON.parse(await readFile(join(root, "config.json"), "utf8")) as unknown;
+  const config = await loadProjectConfig(root);
   const evalCasesJson = JSON.parse(await readFile(join(root, "evals", "eval-cases.json"), "utf8")) as unknown;
   const rubric = await readFile(join(root, "evals", "rubric.md"), "utf8");
   const referenceDir = join(root, "reference");
@@ -39,8 +45,6 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
 
   const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
   await assertDeclaredInputFilesExist(join(root, "input"), evals);
-
-  const config = parseWithSchema(ProjectConfigSchema, configJson, "config.json");
 
   return {
     root,

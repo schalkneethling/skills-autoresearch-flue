@@ -47,7 +47,8 @@ export const VerifierConfigSchema = v.object({
  */
 export const ModelLimitsSchema = v.object({
   max_output_tokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
-  request_timeout_seconds: v.optional(v.pipe(v.number(), v.minValue(1)))
+  // A Node timer holds at most 2^31 - 1 milliseconds. A longer delay silently becomes 1 ms.
+  request_timeout_seconds: v.optional(v.pipe(v.number(), v.minValue(1), v.maxValue(2_147_483)))
 });
 
 export const ProjectConfigSchema = v.object({

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, normalize, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveContainedPath } from "./contained-path.js";
 import { VERIFIER_RESULT_FILE } from "./project-layout.js";
@@ -35,6 +35,7 @@ const MAX_PERSISTED_OUTPUT_CHARS = 4_000;
 /** How much verifier output is copied into the score, where the researcher reads it. */
 const MAX_SCORE_DETAIL_CHARS = 2_000;
 const MAX_VERIFIER_OUTPUT_BYTES = 1024 * 1024;
+const PHASE_WORKSPACES_DIRECTORY = ".phase-workspaces";
 /** The harness's own model credential. The verifier's output is persisted and shown to the researcher. */
 const WITHHELD_ENVIRONMENT_VARIABLES = ["ANTHROPIC_API_KEY"];
 
@@ -71,6 +72,7 @@ async function loadOrRunVerifier(options: VerifyEvalOptions, verifier: VerifierC
     );
   }
   const outputFiles = producer.value.outputFiles;
+  assertNoReservedOutputPaths(outputFiles, subject);
   const fingerprints = fingerprintOutputFiles(outputFiles);
   const resultPath = join(options.evalOutputDir, VERIFIER_RESULT_FILE);
 
@@ -93,7 +95,7 @@ async function loadOrRunVerifier(options: VerifyEvalOptions, verifier: VerifierC
     throw new Error(`Cannot verify ${subject}: a verifier is configured, but ${resultPath} is missing`);
   }
 
-  const verifierOutputDir = join(options.evalOutputDir, ".phase-workspaces", "verifier", "output");
+  const verifierOutputDir = join(options.evalOutputDir, PHASE_WORKSPACES_DIRECTORY, "verifier", "output");
   await rm(dirname(verifierOutputDir), { recursive: true, force: true });
   await mkdir(verifierOutputDir, { recursive: true });
   for (const file of outputFiles) {
@@ -118,6 +120,23 @@ async function loadOrRunVerifier(options: VerifyEvalOptions, verifier: VerifierC
   };
   await writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
   return result;
+}
+
+/**
+ * The verdict file and the verifier's workspace live in the eval's output
+ * directory, beside the producer's files. A producer file at either path would
+ * be read as a verdict or deleted with the workspace, so it is refused by name.
+ */
+function assertNoReservedOutputPaths(outputFiles: OutputFile[], subject: string): void {
+  for (const file of outputFiles) {
+    const [first, ...rest] = normalize(file.path).split(sep);
+    if ((first === VERIFIER_RESULT_FILE && rest.length === 0) || first === PHASE_WORKSPACES_DIRECTORY) {
+      throw new Error(
+        `Cannot verify ${subject}: producer output file "${file.path}" uses a path the harness reserves ` +
+          `(${VERIFIER_RESULT_FILE} and ${PHASE_WORKSPACES_DIRECTORY}/).`
+      );
+    }
+  }
 }
 
 async function readPersistedResult(resultPath: string): Promise<VerifierResult | undefined> {
@@ -167,6 +186,9 @@ function executeVerifier(
         cwd: options.projectRoot,
         env,
         timeout: verifier.timeout_seconds * 1000,
+        // SIGKILL cannot be caught. With the default SIGTERM, a verifier that ignores the signal
+        // would hang the run, and one that exits 0 on the signal would be recorded as passed.
+        killSignal: "SIGKILL",
         maxBuffer: MAX_VERIFIER_OUTPUT_BYTES,
         shell: false,
         encoding: "utf8"

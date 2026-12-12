@@ -40,13 +40,17 @@ export type RoleInstructions = Record<string, string>;
 export async function loadRoleInstructions(rootPath: string, config: ProjectConfig): Promise<RoleInstructions> {
   const root = resolve(rootPath);
   const wanted = new Set(configuredFlueRoleReferences(config).map((reference) => reference.role));
-  const instructions: RoleInstructions = {};
+  // No prototype: a role may be named "constructor" or "toString", and a lookup must not find Object's own members.
+  const instructions: RoleInstructions = Object.create(null) as RoleInstructions;
+  // Tracked apart from `instructions`: an empty file in roles/ still wins over a file in .flue/roles/.
+  const found = new Set<string>();
   for (const segments of ROLE_DIRECTORIES) {
     const directory = join(root, ...segments);
     for (const role of await readRoleDirectory(directory)) {
-      if (!wanted.has(role) || role in instructions) {
+      if (!wanted.has(role) || found.has(role)) {
         continue;
       }
+      found.add(role);
       const path = join(directory, `${role}.md`);
       const contents = await readBoundedRegularFile(path, MAX_ROLE_FILE_BYTES, "Role file", "64 KiB");
       const body = stripFrontMatter(contents.toString("utf8")).trim();

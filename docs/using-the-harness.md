@@ -153,7 +153,7 @@ Important fields:
 - `max_iterations`: maximum candidate-improvement attempts.
 - `max_concurrency`: maximum eval cases to run at the same time. This changes parallelism, not the total number of planned calls.
 - `budget_usd`: optional observed-cost cap. The harness stops before starting more model calls once observed cost reaches this amount. A run refuses to start when it cannot price a model it would call; see [Cost Preview And Budget](#cost-preview-and-budget).
-- `model_limits`: optional limits for the direct Anthropic client (`--model-client anthropic`). `max_output_tokens` (default 4096) is the most output tokens one response may use; `request_timeout_seconds` (default 60) is how long one request may take. Raise both when a producer writes large files: a response that hits the token limit stops the run with an error that names this field. Flue runs ignore `model_limits`, because Flue takes each model's output limit from its own model registry.
+- `model_limits`: optional limits for the direct Anthropic client (`--model-client anthropic`). `max_output_tokens` (default 4096) is the most output tokens one response may use; `request_timeout_seconds` (default 60, at most 2147483) is how long one request may take. Raise both when a producer writes large files: a response that hits the token limit stops the run with an error that names this field. Flue runs ignore `model_limits`, because Flue takes each model's output limit from its own model registry.
 - `verifier`: optional deterministic check that runs on every eval's producer output and can cap its score. See [Verifier](#verifier).
 - `models.producer`: model that produces eval outputs. The default config uses a cheaper/smaller model here.
 - `models.judge`: model that scores producer outputs. The default config uses a stronger model here.
@@ -441,7 +441,7 @@ A judge is a model, so it can be talked into a good score by output that is wron
 ```
 
 - `command`: the argument list to run. It runs without a shell, with the project root as its working directory, so a relative script path resolves against the project.
-- `timeout_seconds`: optional, default 60.
+- `timeout_seconds`: optional, default 60. When the time is up the harness stops the verifier with `SIGKILL`, which the command cannot catch, and records a failed verdict.
 - `failed_score_cap`: optional, default 0. A fraction of the eval's `max_score`. A failed verdict lowers `total_score` to at most this fraction; it never raises a score.
 
 The verifier runs once per eval, after the judge has scored the output, in `baseline`, `evaluate` and `research` runs. The harness gives it three environment variables:
