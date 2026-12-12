@@ -370,6 +370,13 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
         level: "warn",
         message: `Target score met at iteration ${event.iteration}, but ${event.regressions.length} eval(s) regressed from baseline`
       };
+    case "target-score-within-noise-of-baseline":
+      return {
+        level: "warn",
+        message:
+          `Target score met at iteration ${event.iteration}, but ${event.normalizedScore.toFixed(3)} is not ahead of ` +
+          `the baseline's ${event.baselineScore.toFixed(3)} by the noise margin of ${event.noiseMargin}`
+      };
     case "max-iterations-reached":
       return {
         level: "warn",

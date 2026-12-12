@@ -688,16 +688,27 @@ Two settings in `config.json` address this:
 
 `runs_per_eval` repeats every eval that many times in the baseline, in each iteration and in `evaluate`. Every comparison then uses the mean of those runs. `noise_margin` is a fraction of the maximum score: `0.03` means 3% of it.
 
-| Decision                              | Rule                                                                                                                                        |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| An eval regressed                     | Its mean fell below its baseline mean by more than `noise_margin` × the eval's `max_score`, plus the larger of the two standard deviations. |
-| An iteration can be the best skill    | No eval regressed, and its mean `normalizedScore` is at least the baseline's plus `noise_margin`.                                           |
-| An iteration replaces the best so far | Its mean `normalizedScore` is higher by more than `noise_margin`.                                                                           |
-| The target is reached                 | The mean `normalizedScore` is at least `target_score`, and no eval regressed.                                                               |
+| Decision                                     | Rule                                                                                                                                                     |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An eval regressed                            | Its mean fell below its baseline mean by more than the allowance described below.                                                                        |
+| An iteration is accepted                     | No eval regressed, and its mean `normalizedScore` is at least the baseline's plus `noise_margin`.                                                        |
+| An accepted iteration becomes the best skill | It is the first accepted iteration, or its mean `normalizedScore` is ahead of the best so far by more than `noise_margin`, or it reaches `target_score`. |
+| The run stops at the target                  | An accepted iteration's mean `normalizedScore` is at least `target_score`. That iteration is the best skill.                                             |
 
-For example, an eval with a `max_score` of 12 scored 8, 9 and 10 in the baseline: a mean of 9 with a standard deviation of 1. With `noise_margin` at `0.03`, the allowance is 0.03 × 12 + 1 = 1.36, so a candidate regresses this eval only when its mean falls below 7.64.
+The allowance for one eval has two parts:
 
-The standard deviation is the sample standard deviation of the eval's total score across runs. With one run it is 0, so with the defaults (`runs_per_eval` 1, `noise_margin` 0) the allowance is 0 and the rules are the ones described above.
+```text
+allowance = noise_margin × max_score
+          + sqrt(baseline stddev² / runs + candidate stddev² / runs)
+```
+
+The second part is the standard error of the difference between the two means: how far apart two means of that many runs are expected to land by chance. It shrinks as `runs_per_eval` grows, and a candidate whose own runs disagree widely gains little from it, so it cannot hide a large drop.
+
+For example, an eval with a `max_score` of 12 scored 8, 9 and 10 in the baseline: a mean of 9 with a standard deviation of 1. The candidate's three runs also have a standard deviation of 1. With `noise_margin` at `0.03`, the allowance is 0.03 × 12 + sqrt(1/3 + 1/3) = 0.36 + 0.82 = 1.18, so the candidate regresses this eval only when its mean falls below 7.82.
+
+The standard deviation is the sample standard deviation of the eval's total score across runs. With one run it is 0, so with the defaults (`runs_per_eval` 1, `noise_margin` 0) the allowance is 0 and the rules are the ones described above: any drop in an eval is a regression, and an iteration with no regression is accepted without comparing its overall score with the baseline's.
+
+When an iteration meets `target_score` without being ahead of the baseline by `noise_margin`, the run reports `target-score-within-noise-of-baseline` and continues. A baseline that scores above `1 - noise_margin` therefore cannot be beaten, so no iteration is accepted; lower the margin for such a project.
 
 Run 1 keeps the layout of a single run. Each later run adds a directory with the same contents:
 
@@ -721,9 +732,10 @@ With more than one run, every score in `summary.json` is a mean, and a `repeat_r
 
 Things to know:
 
-- The researcher reads the per-eval scores and judge feedback of run 1 only, and its prompt lists every eval whose run 1 score fell below the baseline's run 1 score, even when the means show no regression. The aggregate score it is told is the mean.
+- The researcher reads the judge feedback of run 1 only, and its prompt lists every eval whose run 1 score fell below the baseline's run 1 score, even when the means show no regression. The aggregate it is given holds the means and the `repeat_runs` block.
 - `--resume` recovers each run separately, so an interrupted run 3 does not repeat runs 1 and 2.
-- `--with-baseline` requires the baseline to hold as many runs as `runs_per_eval`. After raising the setting, generate a new baseline.
+- `--with-baseline` requires the baseline to hold exactly as many runs as `runs_per_eval`. After changing the setting, generate a new baseline.
+- File-backed scores (`--score-dir`) are read once per call for each eval, so with repeat runs `<eval-id>-<n>.json` is the eval's nth run across the whole command, not its nth phase.
 - Changing either setting changes `config.json`, so `--resume` refuses to continue a run that started with other values. See [Run manifest](#run-manifest).
 - No eval may have the id `repeat-runs`.
 

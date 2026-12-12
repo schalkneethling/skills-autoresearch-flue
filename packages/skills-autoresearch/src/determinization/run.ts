@@ -11,10 +11,11 @@ import {
   type ProjectConfig
 } from "../schemas.js";
 import {
+  beatsBaseline,
   computeRunStats,
   findScoreRegressions,
-  matchesBaseline,
   noiseMargin,
+  replacesBest,
   repeatRunScoreDir,
   runsPerEval,
   type RunStats
@@ -155,9 +156,10 @@ async function readRunStats(phaseDir: string, config: ProjectConfig): Promise<Ru
 }
 
 /**
- * Picks the highest-scoring iteration that the research run would accept: no
- * eval regressed from its baseline, and the mean score is at least the
- * baseline's plus the noise margin.
+ * Picks the iteration that the research run reports as its best skill: among
+ * iterations with no regressed eval that are ahead of the baseline, the first
+ * one, replaced by a later one only when that is ahead by more than the noise
+ * margin or reaches the target.
  */
 async function selectBestIteration(projectRoot: string, config: ProjectConfig): Promise<string | undefined> {
   const layout = projectLayout(projectRoot);
@@ -188,15 +190,20 @@ async function selectBestIteration(projectRoot: string, config: ProjectConfig): 
       // Without scores on both sides there is nothing to compare, so the summary's score alone decides.
       if (stats !== "unscored" && baseline !== "unscored") {
         if (findScoreRegressions(baseline, stats, noiseMargin(config)).length > 0) continue;
-        if (!matchesBaseline(stats, baseline, noiseMargin(config))) continue;
+        if (!beatsBaseline(stats, baseline, noiseMargin(config))) continue;
       }
       candidates.push({ iteration, score, dir });
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
   }
-  candidates.sort((left, right) => right.score - left.score || left.iteration - right.iteration);
-  return candidates[0]?.dir;
+  // Walks the iterations in the order the research run scored them, replacing the best by the same rule.
+  candidates.sort((left, right) => left.iteration - right.iteration);
+  let best: (typeof candidates)[number] | undefined;
+  for (const candidate of candidates) {
+    if (replacesBest(candidate.score, best?.score, noiseMargin(config), config.target_score)) best = candidate;
+  }
+  return best?.dir;
 }
 
 async function selectSkill(projectRoot: string, config: ProjectConfig, explicit?: string): Promise<SelectedSkill> {

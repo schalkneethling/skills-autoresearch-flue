@@ -16,10 +16,11 @@ import { loadProject, ProjectInputs, trackForEval } from "./project.js";
 import { assertNoSymlinksInSkill } from "./skill-snapshot.js";
 import { GENERATED_RESEARCH_ARTIFACTS, projectLayout, REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
 import {
+  beatsBaseline,
+  findExtraRepeatRuns,
   findScoreRegressions,
-  improvesOn,
-  matchesBaseline,
   noiseMargin,
+  replacesBest,
   PhaseSummary,
   repeatRunOutputRoot,
   repeatRunScoreDir,
@@ -98,6 +99,14 @@ export type RunEvent =
       normalizedScore: number;
       targetScore: number;
       regressions: ScoreRegression[];
+    }
+  | {
+      type: "target-score-within-noise-of-baseline";
+      iteration: number;
+      normalizedScore: number;
+      targetScore: number;
+      baselineScore: number;
+      noiseMargin: number;
     }
   | { type: "max-iterations-reached"; completedIterations: number; maxIterations: number }
   | { type: "research-loop-ready"; completedIterations: number; maxIterations: number }
@@ -309,6 +318,11 @@ async function importRequiredBaseline(
     );
   }
 
+  await assertNoExtraRepeatRuns(
+    project,
+    project.baselineDir,
+    "Move workspace/baseline aside and generate a new baseline with this config."
+  );
   const runs = [baseline.scores];
   for (let run = 2; run <= runsPerEval(project.config); run++) {
     const runDir = repeatRunScoreDir(project.baselineDir, run);
@@ -329,6 +343,20 @@ async function importRequiredBaseline(
     runs.push(repeat.scores);
   }
   return runs;
+}
+
+/**
+ * A phase that holds more runs than `runs_per_eval` was scored under another
+ * config. Reading only the configured runs would contradict its summary.json.
+ */
+async function assertNoExtraRepeatRuns(project: ProjectInputs, phaseDir: string, remedy: string): Promise<void> {
+  const runs = runsPerEval(project.config);
+  const extra = await findExtraRepeatRuns(phaseDir, runs);
+  if (extra.length > 0) {
+    throw new Error(
+      `runs_per_eval is ${runs}, but ${join(phaseDir, REPEAT_RUNS_DIRECTORY)} holds other runs: ${extra.join(", ")}. ${remedy}`
+    );
+  }
 }
 
 /** Scores every run of a phase in order: run 1 completes before run 2 starts. */
@@ -451,6 +479,11 @@ async function resumeInitialBaseline(
   await checkRunManifest(layoutManifestPath(project, "baseline"), { kind: "baseline", project }, emit, {
     resume: true
   });
+  await assertNoExtraRepeatRuns(
+    project,
+    projectLayout(project.root).baselineDir,
+    "Move workspace/baseline aside and generate a new baseline with this config."
+  );
   return scoreRuns(project, (run) => resumeBaselineRun(project, agent, emit, costTracker, run));
 }
 
@@ -625,6 +658,13 @@ async function runResearchIterations(
       break;
     }
 
+    if (options.resume) {
+      await assertNoExtraRepeatRuns(
+        project,
+        iterationDir,
+        "Remove the extra run directories, or start a new run with --with-cleanup."
+      );
+    }
     const runs = await scoreRuns(project, (run) =>
       options.resume
         ? resumeIterationScores(project, iteration, iterationDir, candidateSkillDir, agent, emit, costTracker, run)
@@ -662,12 +702,10 @@ async function runResearchIterations(
     emit({ type: "iteration-scored", iteration, scores: scores.length, aggregate, stats: candidate.stats });
 
     // An iteration that made any eval worse than the baseline is not an improvement, whatever its aggregate.
-    // With single runs and no margin, "no regression" already means the aggregate is at least the baseline's.
-    // With repeat runs it does not, because a drop inside an eval's spread is not a regression, so that is checked too.
+    const accepted = regressions.length === 0 && beatsBaseline(candidate.stats, baseline.stats, margin);
     if (
-      regressions.length === 0 &&
-      matchesBaseline(candidate.stats, baseline.stats, margin) &&
-      (!bestIteration || improvesOn(candidate.stats, bestIteration.stats, margin))
+      accepted &&
+      replacesBest(candidate.stats.overall.mean, bestIteration?.stats.overall.mean, margin, project.config.target_score)
     ) {
       bestIteration = result;
     }
@@ -679,6 +717,16 @@ async function runResearchIterations(
           normalizedScore: aggregate.overall.normalizedScore,
           targetScore: project.config.target_score,
           regressions
+        });
+      } else if (!accepted) {
+        // Stopping here would end the run on a skill that is not measurably better than no skill.
+        emit({
+          type: "target-score-within-noise-of-baseline",
+          iteration,
+          normalizedScore: aggregate.overall.normalizedScore,
+          targetScore: project.config.target_score,
+          baselineScore: baseline.stats.overall.mean,
+          noiseMargin: margin
         });
       } else {
         emit({

@@ -6,10 +6,10 @@ import { evaluateSkill } from "../packages/skills-autoresearch/src/evaluation.js
 import { orchestrateBaseline, SkillResearcher } from "../packages/skills-autoresearch/src/orchestrator.js";
 import { loadProject } from "../packages/skills-autoresearch/src/project.js";
 import {
+  beatsBaseline,
   computeRunStats,
   findScoreRegressions,
-  improvesOn,
-  matchesBaseline
+  replacesBest
 } from "../packages/skills-autoresearch/src/repeat-runs.js";
 import { EvalAgent } from "../packages/skills-autoresearch/src/runner.js";
 import { ProjectConfigSchema, parseWithSchema } from "../packages/skills-autoresearch/src/schemas.js";
@@ -110,7 +110,7 @@ test("run stats refuse runs that score different evals", () => {
   );
 });
 
-test("with single runs and no margin, any drop is a regression and any gain is an improvement", () => {
+test("with single runs and no margin, any drop is a regression and any gain replaces the best", () => {
   const baseline = stats([{ "notes-001": 0.5, "notes-002": 0.4 }]);
   const candidate = stats([{ "notes-001": 0.6, "notes-002": 0.39 }]);
 
@@ -118,17 +118,29 @@ test("with single runs and no margin, any drop is a regression and any gain is a
     { evalId: "notes-002", baselineScore: 0.4, candidateScore: 0.39 }
   ]);
   expect(findScoreRegressions(baseline, baseline)).toEqual([]);
-  expect(improvesOn(candidate, baseline)).toBe(true);
-  expect(improvesOn(baseline, baseline)).toBe(false);
-  expect(matchesBaseline(baseline, baseline)).toBe(true);
+  expect(replacesBest(0.5, undefined, 0, 0.8)).toBe(true);
+  expect(replacesBest(0.51, 0.5, 0, 0.8)).toBe(true);
+  expect(replacesBest(0.5, 0.5, 0, 0.8)).toBe(false);
 });
 
-test("a drop inside the noise margin or inside the spread of the runs is not a regression", () => {
+test("with single runs and no margin, the baseline's overall score does not decide", () => {
+  // An imported baseline may use another max_score, so its normalized score is not comparable. No regression is the whole rule.
+  const baseline = computeRunStats(syntheticConfig, [
+    [score("notes-001", "summarise-changelog", "summarise", 0.45, 0.5)]
+  ]);
+  const candidate = stats([{ "notes-001": 0.6 }]);
+
+  expect(baseline.overall.mean).toBeCloseTo(0.9);
+  expect(findScoreRegressions(baseline, candidate)).toEqual([]);
+  expect(beatsBaseline(candidate, baseline)).toBe(true);
+});
+
+test("a drop inside the noise margin or inside the standard error of the means is not a regression", () => {
   const baseline = stats([{ "notes-001": 0.5 }]);
   expect(findScoreRegressions(baseline, stats([{ "notes-001": 0.48 }]), 0.03)).toEqual([]);
   expect(findScoreRegressions(baseline, stats([{ "notes-001": 0.46 }]), 0.03)).toHaveLength(1);
 
-  // Means 0.6 and 0.5. The baseline's runs are 0.2 apart from their mean, so a 0.1 drop is within its spread.
+  // Means 0.6 and 0.5. The noisy baseline's standard deviation is 0.2, so the standard error is 0.2 / sqrt(3) = 0.115.
   const noisyBaseline = stats([{ "notes-001": 0.4 }, { "notes-001": 0.6 }, { "notes-001": 0.8 }]);
   const steadyBaseline = stats([{ "notes-001": 0.6 }, { "notes-001": 0.6 }, { "notes-001": 0.6 }]);
   const candidate = stats([{ "notes-001": 0.5 }, { "notes-001": 0.5 }, { "notes-001": 0.5 }]);
@@ -136,11 +148,42 @@ test("a drop inside the noise margin or inside the spread of the runs is not a r
   expect(findScoreRegressions(steadyBaseline, candidate)).toHaveLength(1);
 });
 
-test("a gain must exceed the noise margin to count as an improvement", () => {
-  const best = stats([{ "notes-001": 0.5 }]);
-  expect(improvesOn(stats([{ "notes-001": 0.52 }]), best, 0.03)).toBe(false);
-  expect(improvesOn(stats([{ "notes-001": 0.54 }]), best, 0.03)).toBe(true);
-  expect(matchesBaseline(stats([{ "notes-001": 0.52 }]), best, 0.03)).toBe(false);
+test("a candidate whose own runs disagree widely cannot hide a large drop", () => {
+  const baseline = stats([{ "notes-001": 1 }, { "notes-001": 1 }]);
+  const erratic = stats([{ "notes-001": 0.2 }, { "notes-001": 0.9 }]);
+
+  expect(findScoreRegressions(baseline, erratic)).toEqual([
+    { evalId: "notes-001", baselineScore: 1, candidateScore: 0.55 }
+  ]);
+});
+
+test("once an allowance exists, a candidate must be ahead of the baseline overall by the margin", () => {
+  const baseline = stats([{ "notes-001": 0.5 }]);
+  expect(beatsBaseline(stats([{ "notes-001": 0.52 }]), baseline, 0.03)).toBe(false);
+  expect(beatsBaseline(stats([{ "notes-001": 0.54 }]), baseline, 0.03)).toBe(true);
+
+  const repeated = stats([{ "notes-001": 0.4 }, { "notes-001": 0.6 }]);
+  expect(beatsBaseline(stats([{ "notes-001": 0.45 }, { "notes-001": 0.45 }]), repeated)).toBe(false);
+  expect(beatsBaseline(stats([{ "notes-001": 0.5 }, { "notes-001": 0.5 }]), repeated)).toBe(true);
+});
+
+test("the best iteration is replaced by a gain above the margin or by reaching the target", () => {
+  expect(replacesBest(0.52, 0.5, 0.03, 0.8)).toBe(false);
+  expect(replacesBest(0.54, 0.5, 0.03, 0.8)).toBe(true);
+  expect(replacesBest(0.81, 0.79, 0.03, 0.8)).toBe(true);
+  expect(replacesBest(0.82, 0.81, 0.03, 0.8)).toBe(false);
+});
+
+test("the mean that decisions use is the score the summary reports", () => {
+  const config = { ...syntheticConfig };
+  const runsOf = (totals: number[]) =>
+    totals.map((total) => [score("notes-001", "summarise-changelog", "summarise", total, 10)]);
+  // Averaging each run's normalized score gives 0.10000000000000002 and 0.09999999999999999 for these equal means.
+  const baseline = computeRunStats(config, runsOf([1, 1, 1]));
+  const candidate = computeRunStats(config, runsOf([0, 0, 3]));
+
+  expect(candidate.overall.mean).toBe(baseline.overall.mean);
+  expect(beatsBaseline(candidate, baseline)).toBe(true);
 });
 
 test("the call preview multiplies producer and judge calls by runs_per_eval, but not researcher calls", async () => {
@@ -257,6 +300,13 @@ test("--with-baseline imports every run and refuses a baseline with fewer runs t
   const imported = await orchestrateBaseline({ projectRoot: root, withBaseline: true });
   expect(imported.aggregate).toEqual(generated.aggregate);
 
+  // A baseline scored with more runs than the config now asks for is refused, because its summary covers them all.
+  await writeFile(join(root, "config.json"), JSON.stringify({ ...syntheticConfig, runs_per_eval: 1 }));
+  await expect(orchestrateBaseline({ projectRoot: root, withBaseline: true })).rejects.toThrow(
+    /runs_per_eval is 1, but .*repeat-runs holds other runs: 2/
+  );
+
+  await writeFile(join(root, "config.json"), JSON.stringify({ ...syntheticConfig, runs_per_eval: 2 }));
   await rm(join(baselineDir, "repeat-runs"), { recursive: true });
   await expect(orchestrateBaseline({ projectRoot: root, withBaseline: true })).rejects.toThrow(
     /runs_per_eval is 2, but baseline run 2 is incomplete/
@@ -309,6 +359,53 @@ test("research rejects a candidate whose gain does not exceed the noise margin",
 
   expect(result.iterations[0].regressions).toEqual([]);
   expect(result.bestIteration).toBeUndefined();
+});
+
+test("reaching the target inside the noise margin of the baseline does not stop the run", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, noise_margin: 0.05, max_iterations: 2, target_score: 0.8 }, twoEvals);
+  const seedSkillDir = await writeSeed(root);
+  // Baseline 0.78. Iteration 1 reaches the target at 0.81, only 0.03 ahead. Iteration 2 is clearly ahead at 0.9.
+  const agent = scriptedAgent({
+    baseline: { "notes-001": [0.78], "notes-002": [0.78] },
+    candidate: { "notes-001": [0.81, 0.9], "notes-002": [0.81, 0.9] }
+  });
+
+  const result = await orchestrateBaseline({
+    projectRoot: root,
+    agent,
+    researcher: copyingResearcher,
+    runResearch: true,
+    forceResearch: true,
+    seedSkillDir
+  });
+
+  expect(result.events).toContainEqual(
+    expect.objectContaining({ type: "target-score-within-noise-of-baseline", iteration: 1, noiseMargin: 0.05 })
+  );
+  expect(result.events).toContainEqual(expect.objectContaining({ type: "target-score-reached", iteration: 2 }));
+  expect(result.bestIteration?.iteration).toBe(2);
+});
+
+test("the iteration that reaches the target is the best skill, even when its gain on the previous best is small", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, noise_margin: 0.03, max_iterations: 2, target_score: 0.8 }, twoEvals);
+  const seedSkillDir = await writeSeed(root);
+  const agent = scriptedAgent({
+    baseline: { "notes-001": [0.5], "notes-002": [0.5] },
+    candidate: { "notes-001": [0.79, 0.81], "notes-002": [0.79, 0.81] }
+  });
+
+  const result = await orchestrateBaseline({
+    projectRoot: root,
+    agent,
+    researcher: copyingResearcher,
+    runResearch: true,
+    seedSkillDir
+  });
+
+  expect(result.events).toContainEqual(expect.objectContaining({ type: "target-score-reached", iteration: 2 }));
+  expect(result.bestIteration?.iteration).toBe(2);
 });
 
 test("resume reuses the completed runs of a repeated iteration", async () => {

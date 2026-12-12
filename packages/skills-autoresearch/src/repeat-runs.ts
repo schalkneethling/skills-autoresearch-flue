@@ -1,3 +1,4 @@
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
 import { REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
@@ -70,6 +71,11 @@ export function repeatRunOutputRoot(phaseDir: string, run: number): string {
  * same evals: a mean over different eval sets would compare unlike things.
  */
 export function computeRunStats(config: ProjectConfig, runs: EvalScore[][]): RunStats {
+  return summarizeRuns(config, runs).stats;
+}
+
+/** Aggregates the mean score of every eval, and attaches the per-run detail when there was more than one run. */
+export function summarizeRuns(config: ProjectConfig, runs: EvalScore[][]): RunSummary {
   const [first, ...rest] = runs;
   if (!first) {
     throw new Error("Cannot summarize runs: no run was scored");
@@ -85,30 +91,32 @@ export function computeRunStats(config: ProjectConfig, runs: EvalScore[][]): Run
     }
     return { evalId: score.eval_id, maxScore: score.max_score, scores, mean: mean(scores), stddev: stddev(scores) };
   });
-  // Taken from the aggregate, so a single run compares exactly the number that its summary.json reports.
-  const normalizedScores = runs.map((run) => aggregateScores(config, run).overall.normalizedScore);
-  return {
-    runs: runs.length,
-    evals,
-    overall: { normalizedScores, mean: mean(normalizedScores), stddev: stddev(normalizedScores) }
-  };
-}
-
-/** Aggregates the mean score of every eval, and attaches the per-run detail when there was more than one run. */
-export function summarizeRuns(config: ProjectConfig, runs: EvalScore[][]): RunSummary {
-  const stats = computeRunStats(config, runs);
-  const meanByEval = new Map(stats.evals.map((evalStats) => [evalStats.evalId, evalStats.mean]));
   const aggregate = aggregateScores(
     config,
-    runs[0].map((score) => ({ ...score, total_score: meanByEval.get(score.eval_id) ?? score.total_score }))
+    first.map((score, index) => ({ ...score, total_score: evals[index].mean }))
   );
+  const normalizedScores = runs.map((run) => aggregateScores(config, run).overall.normalizedScore);
+  const stats: RunStats = {
+    runs: runs.length,
+    evals,
+    overall: {
+      normalizedScores,
+      // The number summary.json reports, so a decision never disagrees with the summary in the last digit.
+      mean: aggregate.overall.normalizedScore,
+      stddev: stddev(normalizedScores)
+    }
+  };
   return { summary: stats.runs > 1 ? { ...aggregate, repeat_runs: stats } : aggregate, stats };
 }
 
 /**
  * Evals whose candidate mean fell below their baseline mean by more than
  * noise can explain. The allowance is `noiseMargin` as a fraction of the
- * eval's maximum score, plus the larger of the two standard deviations.
+ * eval's maximum score, plus the standard error of the difference between the
+ * two means: sqrt(baseline stddev² / baseline runs + candidate stddev² / candidate runs).
+ *
+ * Dividing by the run count matters: a candidate whose runs disagree widely
+ * earns only a little allowance from that, so it cannot hide a large drop.
  *
  * With single runs and a margin of 0 the allowance is 0, so any drop counts.
  */
@@ -117,21 +125,55 @@ export function findScoreRegressions(baseline: RunStats, candidate: RunStats, no
   return candidate.evals.flatMap((candidateEval) => {
     const baselineEval = baselineByEval.get(candidateEval.evalId);
     if (!baselineEval) return [];
-    const allowance = noiseMargin * baselineEval.maxScore + Math.max(baselineEval.stddev, candidateEval.stddev);
+    const standardError = Math.sqrt(
+      baselineEval.stddev ** 2 / baseline.runs + candidateEval.stddev ** 2 / candidate.runs
+    );
+    const allowance = noiseMargin * baselineEval.maxScore + standardError;
     return candidateEval.mean < baselineEval.mean - allowance
       ? [{ evalId: candidateEval.evalId, baselineScore: baselineEval.mean, candidateScore: candidateEval.mean }]
       : [];
   });
 }
 
-/** A candidate counts as at least as good as the baseline when its mean normalized score is ahead by the margin or more. */
-export function matchesBaseline(candidate: RunStats, baseline: RunStats, noiseMargin = 0): boolean {
+/**
+ * Whether a candidate with no regressed eval is ahead of the baseline overall.
+ *
+ * With single runs and a margin of 0 every eval is compared strictly, so "no
+ * regression" is the whole rule and this adds nothing. Once an allowance
+ * exists, each eval may drop a little without regressing, and those drops can
+ * add up, so the overall mean must also be ahead by the margin or more.
+ */
+export function beatsBaseline(candidate: RunStats, baseline: RunStats, noiseMargin = 0): boolean {
+  if (noiseMargin === 0 && candidate.runs === 1 && baseline.runs === 1) return true;
   return candidate.overall.mean - baseline.overall.mean >= noiseMargin;
 }
 
-/** A candidate replaces the best so far only when its mean normalized score is ahead by more than the margin. */
-export function improvesOn(candidate: RunStats, best: RunStats, noiseMargin = 0): boolean {
-  return candidate.overall.mean - best.overall.mean > noiseMargin;
+/**
+ * Whether an accepted iteration replaces the best one so far. It does when it
+ * is the first, when its mean is ahead by more than the margin, or when it
+ * reaches the target and the best so far does not.
+ */
+export function replacesBest(
+  candidateMean: number,
+  bestMean: number | undefined,
+  noiseMargin: number,
+  targetScore: number
+): boolean {
+  if (bestMean === undefined) return true;
+  if (candidateMean >= targetScore && bestMean < targetScore) return true;
+  return candidateMean - bestMean > noiseMargin;
+}
+
+/** Runs of a phase that sit on disk beyond the configured count, as directory names under `repeat-runs/`. */
+export async function findExtraRepeatRuns(phaseDir: string, runs: number): Promise<string[]> {
+  let entries: string[];
+  try {
+    entries = await readdir(join(phaseDir, REPEAT_RUNS_DIRECTORY));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return entries.filter((entry) => !/^\d+$/u.test(entry) || Number(entry) < 2 || Number(entry) > runs).sort();
 }
 
 function mean(values: number[]): number {
