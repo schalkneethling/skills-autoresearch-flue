@@ -1,6 +1,5 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { aggregateScores, AggregateReport } from "./aggregate.js";
 import {
   assertBudgetIsEnforceable,
   CostSource,
@@ -12,6 +11,14 @@ import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-role
 import { persistAggregate, persistEvalScore, RunEvent } from "./orchestrator.js";
 import { loadProject, ProjectInputs } from "./project.js";
 import { projectLayout } from "./project-layout.js";
+import {
+  PhaseSummary,
+  repeatRunOutputRoot,
+  repeatRunScoreDir,
+  RunStats,
+  runsPerEval,
+  summarizeRuns
+} from "./repeat-runs.js";
 import { EvalAgent, runEval, runWithConcurrency } from "./runner.js";
 import { EvalScore } from "./schemas.js";
 import { assertNoSymlinksInSkill, copySkillSnapshot } from "./skill-snapshot.js";
@@ -33,8 +40,11 @@ export interface EvaluationResult {
   label: string;
   evaluationDir: string;
   skillDir: string;
+  /** The scores of run 1. */
   scores: EvalScore[];
-  aggregate: AggregateReport;
+  /** Every score is a mean across `runs_per_eval` runs. */
+  aggregate: PhaseSummary;
+  stats: RunStats;
   cost: ModelRunCostSummary;
   events: RunEvent[];
 }
@@ -75,13 +85,28 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
   await copySkillSnapshot(skillDir, snapshotDir);
   emit({ type: "evaluation-started", label, skillDir, evals: project.evals.evals.length });
 
-  const outputRoot = join(evaluationDir, "outputs");
   const total = project.evals.evals.length;
-  const scores = await runWithConcurrency(
-    project.evals.evals,
-    project.config.max_concurrency,
-    async (evalCase, index) => {
-      emit({ type: "eval-started", phase: "evaluation", evalId: evalCase.id, index: index + 1, total });
+  const runCount = runsPerEval(project.config);
+  const runs: EvalScore[][] = [];
+  for (let run = 1; run <= runCount; run++) {
+    runs.push(await scoreRun(run));
+  }
+  // `scores` are run 1's. The summary holds every eval's mean across runs.
+  const scores = runs[0];
+  const { summary: aggregate, stats } = summarizeRuns(project.config, runs);
+  await persistAggregate(join(evaluationDir, "summary.json"), aggregate);
+  const cost = costTracker.summary();
+  await writeFile(join(evaluationDir, "cost-summary.json"), `${JSON.stringify(cost, null, 2)}\n`, { flag: "wx" });
+  emit({ type: "evaluation-scored", label, evaluationDir, aggregate, stats });
+
+  return { label, evaluationDir, skillDir, scores, aggregate, stats, cost, events };
+
+  function scoreRun(run: number): Promise<EvalScore[]> {
+    const scoreDir = repeatRunScoreDir(evaluationDir, run);
+    const outputRoot = repeatRunOutputRoot(evaluationDir, run);
+    const runField = runCount > 1 ? { run } : {};
+    return runWithConcurrency(project.evals.evals, project.config.max_concurrency, async (evalCase, index) => {
+      emit({ type: "eval-started", phase: "evaluation", ...runField, evalId: evalCase.id, index: index + 1, total });
       const score = await runEval(
         {
           config: project.config,
@@ -95,26 +120,19 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
         },
         options.agent
       );
-      await persistEvalScore(evaluationDir, index, score);
+      await persistEvalScore(scoreDir, index, score);
       emit({
         type: "eval-completed",
         phase: "evaluation",
+        ...runField,
         evalId: evalCase.id,
         index: index + 1,
         total,
         outputDir: join(outputRoot, evalCase.id)
       });
       return score;
-    }
-  );
-
-  const aggregate = aggregateScores(project.config, scores);
-  await persistAggregate(join(evaluationDir, "summary.json"), aggregate);
-  const cost = costTracker.summary();
-  await writeFile(join(evaluationDir, "cost-summary.json"), `${JSON.stringify(cost, null, 2)}\n`, { flag: "wx" });
-  emit({ type: "evaluation-scored", label, evaluationDir, aggregate });
-
-  return { label, evaluationDir, skillDir, scores, aggregate, cost, events };
+    });
+  }
 }
 
 async function resolveSkillDir(project: ProjectInputs, skillDir: string | undefined): Promise<string> {

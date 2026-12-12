@@ -1,7 +1,7 @@
 import { lstat, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { aggregateScores, AggregateReport } from "./aggregate.js";
+import { AggregateReport } from "./aggregate.js";
 import { importBaselineArtefacts } from "./baseline.js";
 import {
   assertBudgetIsEnforceable,
@@ -14,7 +14,21 @@ import {
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { loadProject, ProjectInputs, trackForEval } from "./project.js";
 import { assertNoSymlinksInSkill } from "./skill-snapshot.js";
-import { GENERATED_RESEARCH_ARTIFACTS, projectLayout } from "./project-layout.js";
+import { GENERATED_RESEARCH_ARTIFACTS, projectLayout, REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
+import {
+  findScoreRegressions,
+  improvesOn,
+  matchesBaseline,
+  noiseMargin,
+  PhaseSummary,
+  repeatRunOutputRoot,
+  repeatRunScoreDir,
+  RunStats,
+  RunSummary,
+  runsPerEval,
+  ScoreRegression,
+  summarizeRuns
+} from "./repeat-runs.js";
 import { ensureRunManifest, RunManifestKind, RunManifestSources, RunManifestStatus } from "./run-manifest.js";
 import { normalizeRunOptions, RunOptions } from "./run-options.js";
 import {
@@ -28,7 +42,6 @@ import {
 import { judgeEval, runEval, runWithConcurrency, verifyOptionsForEval, EvalAgent } from "./runner.js";
 import { applyVerifier } from "./verifier.js";
 import { EvalScore } from "./schemas.js";
-import { findScoreRegressions, ScoreRegression } from "./score.js";
 
 export type RunEvent =
   | { type: "project-loaded"; root: string }
@@ -43,6 +56,8 @@ export type RunEvent =
       type: "eval-started";
       phase: "baseline" | "iteration" | "evaluation";
       iteration?: number;
+      /** Which run of `runs_per_eval` this is. Absent when each eval runs once. */
+      run?: number;
       evalId: string;
       index: number;
       total: number;
@@ -51,6 +66,7 @@ export type RunEvent =
       type: "eval-completed";
       phase: "baseline" | "iteration" | "evaluation";
       iteration?: number;
+      run?: number;
       evalId: string;
       index: number;
       total: number;
@@ -68,7 +84,7 @@ export type RunEvent =
   | { type: "eval-producer-resumed"; iteration: number; evalId: string }
   | { type: "eval-judge-resumed"; iteration: number; evalId: string }
   | { type: "iteration-summary-rebuilt"; iteration: number }
-  | { type: "iteration-scored"; iteration: number; scores: number; aggregate: AggregateReport }
+  | { type: "iteration-scored"; iteration: number; scores: number; aggregate: PhaseSummary; stats: RunStats }
   | { type: "baseline-target-score-reached"; normalizedScore: number; targetScore: number }
   | {
       type: "target-score-reached";
@@ -86,25 +102,31 @@ export type RunEvent =
   | { type: "max-iterations-reached"; completedIterations: number; maxIterations: number }
   | { type: "research-loop-ready"; completedIterations: number; maxIterations: number }
   | { type: "budget-reached"; budgetUsd: number; actualCostUsd: number; completedIterations: number }
-  | { type: "aggregated"; aggregate: AggregateReport }
+  | { type: "aggregated"; aggregate: PhaseSummary; stats: RunStats }
   | { type: "evaluation-started"; label: string; skillDir: string; evals: number }
-  | { type: "evaluation-scored"; label: string; evaluationDir: string; aggregate: AggregateReport };
+  | { type: "evaluation-scored"; label: string; evaluationDir: string; aggregate: PhaseSummary; stats: RunStats };
 
 const BASELINE_SUMMARY_FILE = "summary.json";
 
 export interface IterationResult {
   iteration: number;
   skillDir: string;
+  /** The scores of run 1, whose judge feedback the researcher reads. */
   scores: EvalScore[];
-  aggregate: AggregateReport;
-  /** Evals whose total score fell below the baseline. A non-empty list keeps the iteration from being selected as best. */
+  /** Every score is a mean across `runs_per_eval` runs. */
+  aggregate: PhaseSummary;
+  /** Each eval's score in every run, with its mean and spread. */
+  stats: RunStats;
+  /** Evals whose mean score fell below the baseline by more than noise explains. A non-empty list keeps the iteration from being selected as best. */
   regressions: ScoreRegression[];
 }
 
 export interface OrchestratorResult {
   project: ProjectInputs;
+  /** The baseline scores of run 1. */
   baselineScores: EvalScore[];
-  aggregate: AggregateReport;
+  baselineStats: RunStats;
+  aggregate: PhaseSummary;
   completedIterations: number;
   iterations: IterationResult[];
   bestIteration?: IterationResult;
@@ -162,14 +184,17 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   }
 
   const expectedEvalIds = project.evals.evals.map((evalCase) => evalCase.id);
-  const baselineScores = runOptions.withBaseline
+  const baselineRuns = runOptions.withBaseline
     ? await importRequiredBaseline(project, expectedEvalIds, emit)
     : runOptions.resume
       ? await resumeInitialBaseline(project, options.agent, emit, costTracker)
       : await generateInitialBaseline(project, options.agent, emit, costTracker);
 
-  const aggregate = aggregateScores(project.config, baselineScores);
-  emit({ type: "aggregated", aggregate });
+  // Run 1 supplies the judge feedback that the researcher reads. Comparisons use the mean across every run.
+  const baselineScores = baselineRuns[0];
+  const baseline = summarizeRuns(project.config, baselineRuns);
+  const aggregate = baseline.summary;
+  emit({ type: "aggregated", aggregate, stats: baseline.stats });
   if (!runOptions.withBaseline) {
     await persistGeneratedBaselineSummary(projectLayout(project.root).baselineDir, aggregate);
   }
@@ -187,6 +212,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
     return finishRun(project, emit, events, costTracker, {
       project,
       baselineScores,
+      baselineStats: baseline.stats,
       aggregate,
       completedIterations: 0,
       iterations: []
@@ -203,6 +229,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
     return finishRun(project, emit, events, costTracker, {
       project,
       baselineScores,
+      baselineStats: baseline.stats,
       aggregate,
       completedIterations: 0,
       iterations: []
@@ -212,7 +239,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   const research = await runResearchIterations(
     project,
     baselineScores,
-    aggregate,
+    baseline,
     { ...options, ...runOptions },
     researchSkills,
     emit,
@@ -222,6 +249,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   return finishRun(project, emit, events, costTracker, {
     project,
     baselineScores,
+    baselineStats: baseline.stats,
     aggregate: research.bestIteration?.aggregate ?? aggregate,
     completedIterations: research.iterations.length,
     iterations: research.iterations,
@@ -257,7 +285,7 @@ async function importRequiredBaseline(
   project: ProjectInputs,
   expectedEvalIds: string[],
   emit: (event: RunEvent) => void
-): Promise<EvalScore[]> {
+): Promise<EvalScore[][]> {
   if (!project.baselineDir) {
     throw new Error(
       "Run was started with --with-baseline, but workspace/baseline was not found. Remove --with-baseline to generate an initial baseline run."
@@ -281,7 +309,43 @@ async function importRequiredBaseline(
     );
   }
 
-  return baseline.scores;
+  const runs = [baseline.scores];
+  for (let run = 2; run <= runsPerEval(project.config); run++) {
+    const runDir = repeatRunScoreDir(project.baselineDir, run);
+    const repeat = await importBaselineArtefacts(runDir, expectedEvalIds, { requireSummary: false });
+    const missing = [
+      ...expectedEvalIds
+        .filter((evalId) => !repeat.scores.some((score) => score.eval_id === evalId))
+        .map((evalId) => `score:${evalId}`),
+      ...repeat.missing
+    ];
+    if (missing.length > 0) {
+      throw new Error(
+        `Run was started with --with-baseline and runs_per_eval is ${runsPerEval(project.config)}, ` +
+          `but baseline run ${run} is incomplete in ${runDir}. Missing: ${missing.join(", ")}. ` +
+          "Move workspace/baseline aside and generate a new baseline with this config."
+      );
+    }
+    runs.push(repeat.scores);
+  }
+  return runs;
+}
+
+/** Scores every run of a phase in order: run 1 completes before run 2 starts. */
+async function scoreRuns(
+  project: ProjectInputs,
+  scoreRun: (run: number) => Promise<EvalScore[]>
+): Promise<EvalScore[][]> {
+  const runs: EvalScore[][] = [];
+  for (let run = 1; run <= runsPerEval(project.config); run++) {
+    runs.push(await scoreRun(run));
+  }
+  return runs;
+}
+
+/** The `run` field of an eval event. Left out when each eval runs once, so single-run events are unchanged. */
+function runField(project: ProjectInputs, run: number): { run?: number } {
+  return runsPerEval(project.config) > 1 ? { run } : {};
 }
 
 async function generateInitialBaseline(
@@ -289,14 +353,14 @@ async function generateInitialBaseline(
   agent: EvalAgent | undefined,
   emit: (event: RunEvent) => void,
   costTracker: ModelRunCostTracker
-): Promise<EvalScore[]> {
+): Promise<EvalScore[][]> {
   if (!agent) {
     throw new Error("No eval agent was provided to generate the initial baseline run");
   }
 
-  const outputRoot = projectLayout(project.root).baselineDir;
+  const baselineDir = projectLayout(project.root).baselineDir;
   await assertNoExistingBaselineArtifacts(
-    outputRoot,
+    baselineDir,
     project.evals.evals.map((evalCase) => evalCase.id)
   );
 
@@ -312,13 +376,14 @@ async function generateInitialBaseline(
     countsTowardIterations: false
   });
 
-  const baselineScores = await runWithConcurrency(
-    project.evals.evals,
-    project.config.max_concurrency,
-    async (evalCase, index) => {
+  const runs = await scoreRuns(project, (run) => {
+    // A baseline run keeps each eval's output beside its scores, so one directory is both.
+    const outputRoot = repeatRunScoreDir(baselineDir, run);
+    return runWithConcurrency(project.evals.evals, project.config.max_concurrency, async (evalCase, index) => {
       emit({
         type: "eval-started",
         phase: "baseline",
+        ...runField(project, run),
         evalId: evalCase.id,
         index: index + 1,
         total: project.evals.evals.length
@@ -339,16 +404,17 @@ async function generateInitialBaseline(
       emit({
         type: "eval-completed",
         phase: "baseline",
+        ...runField(project, run),
         evalId: evalCase.id,
         index: index + 1,
         total: project.evals.evals.length,
         outputDir: join(outputRoot, evalCase.id)
       });
       return score;
-    }
-  );
-  emit({ type: "baseline-generated", scores: baselineScores.length });
-  return baselineScores;
+    });
+  });
+  emit({ type: "baseline-generated", scores: runs[0].length });
+  return runs;
 }
 
 /**
@@ -366,7 +432,7 @@ async function assertNoExistingBaselineArtifacts(baselineDir: string, evalIds: s
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  const generatedNames = new Set([...evalIds, BASELINE_SUMMARY_FILE]);
+  const generatedNames = new Set([...evalIds, BASELINE_SUMMARY_FILE, REPEAT_RUNS_DIRECTORY]);
   const conflicts = entries.filter((entry) => generatedNames.has(entry) || /^scores-\d+\.json$/u.test(entry)).sort();
   if (conflicts.length === 0) return;
   throw new Error(
@@ -381,11 +447,22 @@ async function resumeInitialBaseline(
   agent: EvalAgent | undefined,
   emit: (event: RunEvent) => void,
   costTracker: ModelRunCostTracker
-): Promise<EvalScore[]> {
-  const baselineDir = projectLayout(project.root).baselineDir;
+): Promise<EvalScore[][]> {
   await checkRunManifest(layoutManifestPath(project, "baseline"), { kind: "baseline", project }, emit, {
     resume: true
   });
+  return scoreRuns(project, (run) => resumeBaselineRun(project, agent, emit, costTracker, run));
+}
+
+/** Reuses what one baseline run already scored and produces only what is missing. */
+async function resumeBaselineRun(
+  project: ProjectInputs,
+  agent: EvalAgent | undefined,
+  emit: (event: RunEvent) => void,
+  costTracker: ModelRunCostTracker,
+  run: number
+): Promise<EvalScore[]> {
+  const baselineDir = repeatRunScoreDir(projectLayout(project.root).baselineDir, run);
   await assertNoUnexpectedScores(baselineDir, project.evals.evals.length);
   const existing = await inspectConfiguredScores(project, baselineDir, baselineDir);
   const remaining = existing.filter((score) => score === undefined).length;
@@ -436,7 +513,11 @@ async function resumeInitialBaseline(
         producerArtifact.status === "incomplete" ||
         (producerArtifact.status === "absent" && (await pathExists(evalOutputDir)))
       ) {
-        await archiveIncompleteArtifact(project.root, evalOutputDir, `baseline-${evalCase.id}-producer`);
+        await archiveIncompleteArtifact(
+          project.root,
+          evalOutputDir,
+          `baseline-${run > 1 ? `run-${run}-` : ""}${evalCase.id}-producer`
+        );
       }
       const score =
         producerArtifact.status === "complete"
@@ -455,7 +536,7 @@ async function resumeInitialBaseline(
 async function runResearchIterations(
   project: ProjectInputs,
   baselineScores: EvalScore[],
-  baselineAggregate: AggregateReport,
+  baseline: RunSummary,
   options: OrchestrateOptions,
   { seedSkillDir, guidanceSkillDir }: ResearchSkills,
   emit: (event: RunEvent) => void,
@@ -473,7 +554,8 @@ async function runResearchIterations(
   const iterations: IterationResult[] = [];
   let previousSkillDir = resolveInitialResearchSkillDir(project, seedSkillDir);
   let previousScores = baselineScores;
-  let previousAggregate = baselineAggregate;
+  let previousAggregate: AggregateReport = baseline.summary;
+  const margin = noiseMargin(project.config);
   let bestIteration: IterationResult | undefined;
   let reachedTarget = false;
 
@@ -543,19 +625,24 @@ async function runResearchIterations(
       break;
     }
 
-    const scores = options.resume
-      ? await resumeIterationScores(project, iteration, iterationDir, candidateSkillDir, agent, emit, costTracker)
-      : await runFreshIterationScores(
-          project,
-          iteration,
-          iterationDir,
-          candidateSkillDir,
-          requireEvalAgent(agent, "run research iterations"),
-          emit,
-          costTracker
-        );
-
-    const aggregate = aggregateScores(project.config, scores);
+    const runs = await scoreRuns(project, (run) =>
+      options.resume
+        ? resumeIterationScores(project, iteration, iterationDir, candidateSkillDir, agent, emit, costTracker, run)
+        : runFreshIterationScores(
+            project,
+            iteration,
+            iterationDir,
+            candidateSkillDir,
+            requireEvalAgent(agent, "run research iterations"),
+            emit,
+            costTracker,
+            run
+          )
+    );
+    // Run 1 supplies the judge feedback for the next research step. Comparisons use the mean across every run.
+    const scores = runs[0];
+    const candidate = summarizeRuns(project.config, runs);
+    const aggregate = candidate.summary;
     const summaryPath = layout.iterationSummaryPath(iteration);
     if (options.resume) {
       const summary = await inspectSummaryArtifact(summaryPath, aggregate);
@@ -569,15 +656,18 @@ async function runResearchIterations(
     } else {
       await persistAggregate(summaryPath, aggregate);
     }
-    const regressions = findScoreRegressions(baselineScores, scores);
-    const result = { iteration, skillDir: candidateSkillDir, scores, aggregate, regressions };
+    const regressions = findScoreRegressions(baseline.stats, candidate.stats, margin);
+    const result = { iteration, skillDir: candidateSkillDir, scores, aggregate, stats: candidate.stats, regressions };
     iterations.push(result);
-    emit({ type: "iteration-scored", iteration, scores: scores.length, aggregate });
+    emit({ type: "iteration-scored", iteration, scores: scores.length, aggregate, stats: candidate.stats });
 
     // An iteration that made any eval worse than the baseline is not an improvement, whatever its aggregate.
+    // With single runs and no margin, "no regression" already means the aggregate is at least the baseline's.
+    // With repeat runs it does not, because a drop inside an eval's spread is not a regression, so that is checked too.
     if (
       regressions.length === 0 &&
-      (!bestIteration || aggregate.overall.normalizedScore > bestIteration.aggregate.overall.normalizedScore)
+      matchesBaseline(candidate.stats, baseline.stats, margin) &&
+      (!bestIteration || improvesOn(candidate.stats, bestIteration.stats, margin))
     ) {
       bestIteration = result;
     }
@@ -654,13 +744,17 @@ async function runFreshIterationScores(
   candidateSkillDir: string,
   agent: EvalAgent,
   emit: (event: RunEvent) => void,
-  costTracker: ModelRunCostTracker
+  costTracker: ModelRunCostTracker,
+  run: number
 ): Promise<EvalScore[]> {
+  const scoreDir = repeatRunScoreDir(iterationDir, run);
+  const outputRoot = repeatRunOutputRoot(iterationDir, run);
   return runWithConcurrency(project.evals.evals, project.config.max_concurrency, async (evalCase, index) => {
     emit({
       type: "eval-started",
       phase: "iteration",
       iteration,
+      ...runField(project, run),
       evalId: evalCase.id,
       index: index + 1,
       total: project.evals.evals.length
@@ -673,20 +767,21 @@ async function runFreshIterationScores(
         evalCase,
         baseline: false,
         targetSkillDir: candidateSkillDir,
-        outputRoot: join(iterationDir, "outputs"),
+        outputRoot,
         costTracker
       },
       agent
     );
-    await persistEvalScore(iterationDir, index, score);
+    await persistEvalScore(scoreDir, index, score);
     emit({
       type: "eval-completed",
       phase: "iteration",
       iteration,
+      ...runField(project, run),
       evalId: evalCase.id,
       index: index + 1,
       total: project.evals.evals.length,
-      outputDir: join(iterationDir, "outputs", evalCase.id)
+      outputDir: join(outputRoot, evalCase.id)
     });
     return score;
   });
@@ -699,11 +794,13 @@ async function resumeIterationScores(
   candidateSkillDir: string,
   agent: EvalAgent | undefined,
   emit: (event: RunEvent) => void,
-  costTracker: ModelRunCostTracker
+  costTracker: ModelRunCostTracker,
+  run: number
 ): Promise<EvalScore[]> {
-  await assertNoUnexpectedScores(iterationDir, project.evals.evals.length);
-  const outputRoot = join(iterationDir, "outputs");
-  const existing = await inspectConfiguredScores(project, iterationDir, outputRoot);
+  const scoreDir = repeatRunScoreDir(iterationDir, run);
+  await assertNoUnexpectedScores(scoreDir, project.evals.evals.length);
+  const outputRoot = repeatRunOutputRoot(iterationDir, run);
+  const existing = await inspectConfiguredScores(project, scoreDir, outputRoot);
 
   return runWithConcurrency(project.evals.evals, project.config.max_concurrency, async (evalCase, index) => {
     const reused = existing[index];
@@ -724,7 +821,7 @@ async function resumeIterationScores(
         verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
         judgeArtifact.value.score
       );
-      await persistEvalScore(iterationDir, index, recovered);
+      await persistEvalScore(scoreDir, index, recovered);
       return recovered;
     }
 
@@ -741,7 +838,11 @@ async function resumeIterationScores(
       producerArtifact.status === "incomplete" ||
       (producerArtifact.status === "absent" && (await pathExists(evalOutputDir)))
     ) {
-      await archiveIncompleteArtifact(project.root, evalOutputDir, `iteration-${iteration}-${evalCase.id}-producer`);
+      await archiveIncompleteArtifact(
+        project.root,
+        evalOutputDir,
+        `iteration-${iteration}-${run > 1 ? `run-${run}-` : ""}${evalCase.id}-producer`
+      );
     }
 
     const request = {
@@ -761,7 +862,7 @@ async function resumeIterationScores(
     if (producerArtifact.status === "complete") {
       emit({ type: "eval-producer-resumed", iteration, evalId: evalCase.id });
     }
-    await persistEvalScore(iterationDir, index, score);
+    await persistEvalScore(scoreDir, index, score);
     return score;
   });
 }
@@ -865,7 +966,11 @@ async function assertNoIterationEvaluationArtifacts(iterationDir: string, iterat
   }
 
   const conflicts = entries.filter(
-    (entry) => /^scores-\d+\.json$/.test(entry) || entry === "summary.json" || entry === "outputs"
+    (entry) =>
+      /^scores-\d+\.json$/.test(entry) ||
+      entry === "summary.json" ||
+      entry === "outputs" ||
+      entry === REPEAT_RUNS_DIRECTORY
   );
   if (conflicts.length > 0) {
     throw new Error(
@@ -1074,7 +1179,7 @@ export async function persistEvalScore(dir: string, index: number, score: EvalSc
  * Importing a baseline requires `summary.json`, so a generated baseline must
  * write one. A resumed baseline that already completed keeps its summary.
  */
-async function persistGeneratedBaselineSummary(baselineDir: string, aggregate: AggregateReport): Promise<void> {
+async function persistGeneratedBaselineSummary(baselineDir: string, aggregate: PhaseSummary): Promise<void> {
   await mkdir(baselineDir, { recursive: true });
   try {
     await persistAggregate(join(baselineDir, BASELINE_SUMMARY_FILE), aggregate);
@@ -1083,6 +1188,6 @@ async function persistGeneratedBaselineSummary(baselineDir: string, aggregate: A
   }
 }
 
-export async function persistAggregate(path: string, aggregate: AggregateReport): Promise<void> {
+export async function persistAggregate(path: string, aggregate: PhaseSummary): Promise<void> {
   await writeFile(path, `${JSON.stringify(aggregate, null, 2)}\n`, { flag: "wx" });
 }

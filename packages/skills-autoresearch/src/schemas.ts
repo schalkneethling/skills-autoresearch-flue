@@ -60,6 +60,13 @@ export const ProjectConfigSchema = v.object({
   target_score: v.pipe(v.number(), v.minValue(0), v.maxValue(1)),
   max_iterations: v.pipe(v.number(), v.integer(), v.minValue(1)),
   max_concurrency: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  /** How many times each eval is produced and judged per phase, default 1. Scores are compared by their mean across runs. */
+  runs_per_eval: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(20))),
+  /**
+   * A fraction of the maximum score, between 0 and 1, default 0. A candidate must beat the baseline or the best
+   * iteration by more than this to count as better, and an eval must drop by more than this to count as regressed.
+   */
+  noise_margin: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1))),
   budget_usd: v.optional(v.pipe(v.number(), v.minValue(0))),
   model: v.optional(ModelConfigSchema),
   models: v.optional(RoleModelsSchema),

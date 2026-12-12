@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { resolveContainedPath } from "./contained-path.js";
 import { EvalCasesFile, EvalCasesFileSchema, ProjectConfig, ProjectConfigSchema, parseWithSchema } from "./schemas.js";
 import { loadRoleInstructions, RoleInstructions } from "./flue-roles.js";
-import { projectLayout } from "./project-layout.js";
+import { projectLayout, REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
 
 export interface ProjectInputs {
   root: string;
@@ -44,6 +44,7 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
   }
 
   const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
+  assertNoReservedEvalIds(evals);
   await assertDeclaredInputFilesExist(join(root, "input"), evals);
 
   return {
@@ -67,6 +68,19 @@ export function resolveEvalInputFile(inputDir: string, evalId: string, path: str
     absolute: (value) => `Eval "${evalId}" input_files entry must be relative to input/: ${value}`,
     outside: (value) => `Eval "${evalId}" input_files entry escapes input/: ${value}`
   });
+}
+
+/**
+ * A baseline keeps each eval's output in `workspace/baseline/<eval id>/` and
+ * its repeat runs in `workspace/baseline/repeat-runs/`, so an eval may not
+ * take that name.
+ */
+function assertNoReservedEvalIds(evals: EvalCasesFile): void {
+  if (evals.evals.some((evalCase) => evalCase.id === REPEAT_RUNS_DIRECTORY)) {
+    throw new Error(
+      `Eval id "${REPEAT_RUNS_DIRECTORY}" is reserved: the harness keeps repeat runs in a directory of that name. Rename the eval.`
+    );
+  }
 }
 
 /** Fails at project load, before any model call, when a declared input file is missing or unusable. */

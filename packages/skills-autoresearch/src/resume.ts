@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { join, relative } from "node:path";
 import { resolveContainedPath } from "./contained-path.js";
 import { AggregateReport } from "./aggregate.js";
+import type { PhaseSummary } from "./repeat-runs.js";
 import { validateEvalScore } from "./score.js";
 import { JUDGE_TRANSCRIPTS, PRODUCER_TRANSCRIPTS, RESEARCH_TRANSCRIPTS } from "./project-layout.js";
 import {
@@ -236,8 +237,8 @@ export async function inspectJudgeArtifact(
 
 export async function inspectSummaryArtifact(
   summaryPath: string,
-  expected?: AggregateReport
-): Promise<ArtifactInspection<AggregateReport>> {
+  expected?: PhaseSummary
+): Promise<ArtifactInspection<PhaseSummary>> {
   const contents = await readOptionalFile(summaryPath);
   if (contents.status !== "complete") {
     return contents;

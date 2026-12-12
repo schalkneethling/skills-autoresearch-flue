@@ -150,7 +150,12 @@ function normalizeLegacyBaselineScore(raw: unknown, filePath: string): EvalScore
   };
 }
 
-export async function importBaselineArtefacts(baselineDir: string, expectedEvalIds: string[]): Promise<BaselineImport> {
+export async function importBaselineArtefacts(
+  baselineDir: string,
+  expectedEvalIds: string[],
+  // A repeat run's directory holds scores and eval directories only: the baseline's one summary covers every run.
+  options: { requireSummary?: boolean } = {}
+): Promise<BaselineImport> {
   const missing: string[] = [];
   const scores: EvalScore[] = [];
   const summaries: Record<string, unknown> = {};
@@ -196,7 +201,7 @@ export async function importBaselineArtefacts(baselineDir: string, expectedEvalI
     summaries[key] = JSON.parse(await readFile(summaryPath, "utf8")) as unknown;
   }
 
-  if (!("summary" in summaries)) {
+  if ((options.requireSummary ?? true) && !("summary" in summaries)) {
     missing.push(join(baselineDir, "summary.json"));
   }
 

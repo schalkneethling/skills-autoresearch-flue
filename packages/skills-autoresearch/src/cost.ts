@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { pricingForModel } from "./pricing.js";
 import { ProjectInputs } from "./project.js";
+import { runsPerEval } from "./repeat-runs.js";
 import { projectLayout } from "./project-layout.js";
 import { DEFAULT_MODEL } from "./model.js";
 import { ModelConfig } from "./schemas.js";
@@ -90,21 +91,23 @@ export function createModelCallPreview(
   const maxIterations = project.config.max_iterations;
   const modelBacked = options.modelBacked ?? true;
   const calls = emptyCallCounts();
+  // Every run of a phase makes one producer and one judge call per eval.
+  const evalCalls = evalCount * runsPerEval(project.config);
 
   if (modelBacked) {
     if (!options.withBaseline) {
-      calls.baseline_producer = evalCount;
-      calls.baseline_judge = evalCount;
+      calls.baseline_producer = evalCalls;
+      calls.baseline_judge = evalCalls;
     }
     if (options.runResearch) {
       calls.researcher = maxIterations;
-      calls.iteration_producer = evalCount * maxIterations;
-      calls.iteration_judge = evalCount * maxIterations;
+      calls.iteration_producer = evalCalls * maxIterations;
+      calls.iteration_judge = evalCalls * maxIterations;
     }
     if (options.evaluateSkill) {
-      // Scoring a fixed skill is one producer and one judge call per eval, with no researcher.
-      calls.iteration_producer = evalCount;
-      calls.iteration_judge = evalCount;
+      // Scoring a fixed skill has no researcher.
+      calls.iteration_producer = evalCalls;
+      calls.iteration_judge = evalCalls;
     }
   }
 
