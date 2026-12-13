@@ -20,15 +20,13 @@ The harness should:
 ## Repository Map
 
 ```text
-.flue/
-  roles/                      Role files read only when the repository root is the project root.
 docs/
   alpha-run.md                Alpha run and credential workflow.
   using-the-harness.md        User guide for running custom skill projects.
 fixtures/
   baseline/                   Imported legacy baseline fixture data.
   projects/release-notes-alpha/
-                              Committed alpha project fixture, with its own roles/.
+                              Committed alpha project fixture, including its role files in roles/.
 packages/
   skills-autoresearch/
     catalog/deterministic-assets/

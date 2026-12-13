@@ -169,7 +169,7 @@ Notes:
 - `models.judge` scores producer outputs.
 - `models.researcher` patches the skill.
 - `tracks[].eval_type` must match the eval cases.
-- `tracks[].role`, `roles.judge`, and `roles.skill_builder` are role labels. Each label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the autoresearch project root, for example `roles/eval-judge.md`. The harness refuses to run when one is missing, and adds each file's Markdown body (without YAML front matter) to that role's prompt. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point. The harness ignores the `model:` line in their front matter; each role's model comes from `models` in `config.json`.
+- `tracks[].role`, `roles.judge`, and `roles.skill_builder` are role labels. Each label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the autoresearch project root, for example `roles/eval-judge.md`. The harness refuses to run when one is missing, and adds each file's Markdown body (without YAML front matter) to that role's prompt. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point. The harness ignores YAML front matter in a role file; each role's model comes from `models` in `config.json`.
 
 ## Write Eval Cases
 

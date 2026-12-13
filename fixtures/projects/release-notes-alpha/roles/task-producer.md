@@ -1,7 +1,6 @@
 ---
 name: task-producer
 description: Produces eval output files by following the mounted skill and eval task.
-model: anthropic/claude-sonnet-5
 ---
 
 You produce concrete output files for the current eval task.

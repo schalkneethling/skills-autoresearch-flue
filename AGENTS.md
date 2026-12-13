@@ -26,7 +26,7 @@ Keep this file short. Use it as orientation before reading deeper docs.
 
 - `packages/skills-autoresearch/src/flue-agents.ts`: addressable Flue 2 producer, judge, researcher, and determinizer functions.
 - `packages/skills-autoresearch/src/flue-runtime.ts`: application-owned Flue runtime and validated role dispatch.
-- `packages/skills-autoresearch/src/flue-roles.ts`: loads role files from a project's `roles/` or `.flue/roles/`. The repository-root `.flue/roles/` is read only when the repository root is the project root; the alpha fixture has its own `roles/`.
+- `packages/skills-autoresearch/src/flue-roles.ts`: loads role files from a project's `roles/` or `.flue/roles/`. The alpha fixture keeps its role files in `fixtures/projects/release-notes-alpha/roles/`.
 - `packages/skills-autoresearch/src/orchestrator.ts`: baseline import/generation and research iteration loop.
 - `packages/skills-autoresearch/src/flue-harness.ts`: orchestration adapters for Flue role dispatch.
 - `packages/skills-autoresearch/src/flue-runner.ts`: CLI and Flue runtime lifecycle.
