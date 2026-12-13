@@ -953,6 +953,7 @@ async function inspectConfiguredScores(
           },
           judgeArtifact.value.score
         );
+        assertVerifierDetailIsCurrent(artifact.value, expected, index);
         if (!isDeepStrictEqual(artifact.value, expected)) {
           throw new Error(
             `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match judge transcript` +
@@ -975,6 +976,7 @@ async function inspectConfiguredScores(
           },
           { ...artifact.value, total_score: judgeTotal }
         );
+        assertVerifierDetailIsCurrent(artifact.value, expected, index);
         if (!isDeepStrictEqual(artifact.value, expected)) {
           throw new Error(
             `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match the verifier verdict`
@@ -984,6 +986,29 @@ async function inspectConfiguredScores(
       return artifact.value;
     })
   );
+}
+
+/**
+ * A score written by a harness version that always copied verifier output into
+ * `verification.detail` differs from today's score only in that text. Resuming
+ * it would hand that output to the researcher, so say what happened instead of
+ * reporting a generic mismatch.
+ */
+function assertVerifierDetailIsCurrent(persisted: EvalScore, expected: EvalScore, index: number): void {
+  if (persisted.verification?.detail === expected.verification?.detail) {
+    return;
+  }
+  const withoutDetail = (score: EvalScore) => ({
+    ...score,
+    verification: score.verification && { ...score.verification, detail: undefined }
+  });
+  if (isDeepStrictEqual(withoutDetail(persisted), withoutDetail(expected))) {
+    throw new Error(
+      `Cannot resume score ${index} for eval "${persisted.eval_id}": its verification.detail was written under a different ` +
+        "verifier.show_output_to_researcher setting, or by a harness version that always included verifier output. " +
+        "Start a fresh run so the researcher sees only what the current setting allows."
+    );
+  }
 }
 
 function requireEvalAgent(agent: EvalAgent | undefined, action: string): EvalAgent {
