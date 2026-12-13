@@ -100,9 +100,9 @@ node packages/skills-autoresearch/dist/bin/skills-autoresearch.js determinize re
   --resume
 ```
 
-Normal runs print compact phase/eval progress and write application events, results, and errors under `fixtures/projects/release-notes-alpha/workspace/run-logs/`. Add `-- --verbose` to `alpha:smoke` or `alpha:research` to print debug application events and the structured result, or `-- --no-run-log` to disable the local audit log. Run logs intentionally omit Flue's full prompt and tool stream because `turn_request` events contain complete prompts and tools.
+Normal runs print compact phase/eval progress and write application events, results, and errors under `fixtures/projects/release-notes-alpha/workspace/run-logs/`. Append `--verbose` to `alpha:smoke` or `alpha:research` to print debug application events and the structured result, or `--no-run-log` to disable the local audit log, for example `pnpm run alpha:smoke --verbose`. Do not put `--` before these flags: pnpm passes that second `--` through and the command fails. Run logs hold application events only, never prompts or model output.
 
-This runs the application-owned Flue 2 runtime with:
+`pnpm run alpha:research` runs the application-owned Flue 2 runtime with:
 
 ```json
 {
@@ -117,7 +117,7 @@ The wrapper derives the baseline/research flags from the `research` command, and
 
 If the imported baseline already meets `target_score`, the run emits `baseline-target-score-reached` and stops before creating `workspace/iterations/1`. Add `--force-research` only when you want to spend model calls on research anyway.
 
-During research, an iteration that reaches the aggregate target but lowers any eval case below its baseline score emits `target-score-blocked-by-regression` and continues until a non-regressing candidate reaches the target or `max_iterations` is exhausted.
+During research, an iteration that reaches the aggregate target but lowers any eval case below its baseline score emits `target-score-blocked-by-regression` and continues. The run ends when an accepted candidate reaches the target, `max_iterations` is exhausted, or observed cost reaches the budget. With `noise_margin` above 0 or `runs_per_eval` above 1, a candidate must also beat the baseline by the margin to be accepted; one that reaches the target without doing so emits `target-score-within-noise-of-baseline`. See [Scoring Noise](using-the-harness.md#scoring-noise).
 
 ## Resume An Interrupted Run
 
@@ -191,7 +191,7 @@ Useful checks:
 
 ## Latest Alpha Result
 
-The latest successful split-model run completed one iteration and reached the target:
+This result was recorded from an earlier harness version; that split-model run completed one iteration and reached the target. A current run's event list also holds `cost-preview`, `run-manifest-checked`, `eval-started`, and `eval-completed`, and its result adds `cost`, `bestSkillDir`, and `runLogPath`.
 
 ```json
 {

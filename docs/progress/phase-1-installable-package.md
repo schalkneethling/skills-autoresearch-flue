@@ -48,14 +48,14 @@ pnpm run package:proof
 Use JSON for automation or preserve the clean room for inspection:
 
 ```bash
-pnpm run package:proof -- --json
-pnpm run package:proof -- --keep
+pnpm run package:proof --json
+pnpm run package:proof --keep
 ```
 
 For a short narrated walkthrough:
 
 ```bash
-pnpm run demo:phase-1 -- --keep
+pnpm run demo:phase-1 --keep
 ```
 
 The demo prints the archive path, digest, size, content count, verified results, and retained workspace path. This makes the milestone visible: the commands are executing from an installed archive, not reaching back into the checkout.

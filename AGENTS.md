@@ -26,11 +26,14 @@ Keep this file short. Use it as orientation before reading deeper docs.
 
 - `packages/skills-autoresearch/src/flue-agents.ts`: addressable Flue 2 producer, judge, researcher, and determinizer functions.
 - `packages/skills-autoresearch/src/flue-runtime.ts`: application-owned Flue runtime and validated role dispatch.
-- `.flue/roles/`: application-level configured role labels and prompt context.
+- `packages/skills-autoresearch/src/flue-roles.ts`: loads role files from a project's `roles/` or `.flue/roles/`. The alpha fixture keeps its role files in `fixtures/projects/release-notes-alpha/roles/`.
 - `packages/skills-autoresearch/src/orchestrator.ts`: baseline import/generation and research iteration loop.
 - `packages/skills-autoresearch/src/flue-harness.ts`: orchestration adapters for Flue role dispatch.
 - `packages/skills-autoresearch/src/flue-runner.ts`: CLI and Flue runtime lifecycle.
-- `packages/skills-autoresearch/src/model-agent.ts`: prompt builders, model response schemas, and artifact application.
+- `packages/skills-autoresearch/src/model-agent.ts`: model requests, prompt file selection, and artifact application.
+- `packages/skills-autoresearch/src/prompts/`: producer, judge, and researcher prompt builders.
+- `packages/skills-autoresearch/src/evaluation.ts`: the `evaluate` command.
+- `packages/skills-autoresearch/src/repeat-runs.ts`: `runs_per_eval` and `noise_margin` statistics and decision rules.
 - `packages/skills-autoresearch/src/runner.ts`: eval execution and concurrency helper.
 - `packages/skills-autoresearch/src/schemas.ts`: Valibot schemas and public data contracts.
 - `packages/skills-autoresearch/src/project.ts`: project config and input loading.
@@ -67,9 +70,12 @@ evals/eval-cases.json
 evals/rubric.md
 input/
 reference/
+roles/<role-label>.md
 seed-skill/SKILL.md
 workspace/baseline/
 ```
+
+`roles/` (or `.flue/roles/`) must hold one Markdown file per role label named in `config.json`; the harness refuses to run without them.
 
 Generated research output lands under `workspace/iterations/<n>/`. Do not commit generated iterations unless the test or documentation intentionally needs a recorded run.
 
@@ -94,7 +100,7 @@ Generated research output lands under `workspace/iterations/<n>/`. Do not commit
 
 - Only Anthropic is supported by the committed model client/config.
 - Cross-provider judging is planned but not implemented.
-- Resume/retry behavior is basic.
+- `--resume` recovers application artifacts phase by phase; it does not resume a model conversation or retry a failed model call within a run.
 - The main fixture has one eval case and one track.
 - Multi-skill projects are documented conceptually, but the current alpha run improves one seed skill per invocation.
 

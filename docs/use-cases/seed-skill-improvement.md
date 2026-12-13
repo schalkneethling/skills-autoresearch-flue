@@ -10,7 +10,7 @@ The standard autoresearch loop is:
 4. Ask the researcher to patch the seed skill when the baseline falls short.
 5. Run producer evals against the candidate skill.
 6. Ask the judge to score only the producer output.
-7. Repeat until `target_score` is reached without an eval case regressing below baseline, or `max_iterations` is exhausted.
+7. Repeat until `target_score` is reached without an eval case regressing below baseline, `max_iterations` is exhausted, or observed cost reaches the budget. With `noise_margin` or `runs_per_eval` set, the [Scoring Noise](../using-the-harness.md#scoring-noise) rules decide what counts as a regression and an improvement.
 
 ## When To Use This
 
@@ -51,7 +51,7 @@ path/to/my-autoresearch-project/workspace/iterations/1/
   skill/
     SKILL.md
     RESEARCH.md
-    .autoresearch-transcript.json
+    .autoresearch-flue-transcript.json
   scores-0.json
   summary.json
 ```

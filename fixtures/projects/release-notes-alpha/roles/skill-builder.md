@@ -1,7 +1,6 @@
 ---
 name: skill-builder
-description: Improves skill instructions based on score feedback and previous outputs.
-model: anthropic/claude-sonnet-5
+description: Improves skill instructions based on score feedback.
 ---
 
 You improve skill instructions based on evaluation results.

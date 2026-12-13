@@ -1,6 +1,18 @@
 # Teaching an Agent When It Needs a Skill: A Hands-On Autoresearch Tutorial
 
 > Draft based on a real run performed on 16 July 2026. The project is alpha software; the rough edges documented here were reproduced rather than inferred.
+>
+> This draft describes the harness as it was on that date and has not been updated since. The following statements in it are no longer true:
+>
+> - Dependencies: the harness now uses `@flue/runtime` 2.0.3 and no longer depends on `@flue/cli`, so the dependency fix in the setup step does not apply.
+> - Project layout: a project also needs `roles/`, with one Markdown file per role label in `config.json`.
+> - Resume: `--resume` now continues an interrupted baseline or research run from the last valid phase.
+> - Cost: Flue runs now record token usage and cost, and `budget_usd` is enforced.
+> - Cleanup: `--with-cleanup` can be passed together with `--resume`, although cleanup deletes what resume needs.
+> - Output: commands print a one-line result unless `--verbose` is passed, the result also holds `cost`, `runLogPath`, and `bestSkillDir`, and a research run emits more events than the recorded lists show.
+> - Run logs: they hold application events only, not the full output.
+>
+> See [using-the-harness.md](using-the-harness.md) for current behavior.
 
 Agent skills are easy to add and surprisingly hard to justify. A detailed `SKILL.md` may improve a model's work, but it also consumes context, adds maintenance overhead, and can become obsolete as models improve. How do we know whether a skill is helping? If it is helping, how much of it do we actually need?
 

@@ -13,7 +13,7 @@ pnpm run demo:phase-1
 Use `--keep` to preserve the temporary workspace for a live walkthrough:
 
 ```bash
-pnpm run demo:phase-1 -- --keep
+pnpm run demo:phase-1 --keep
 ```
 
 The demo prints the archive's absolute path, SHA-256, byte size, file count, smoke score, determinization counts, and clean-room workspace path.

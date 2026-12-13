@@ -2,6 +2,19 @@
 
 All notable changes to `@schalkneethling/skills-autoresearch` will be documented in this file.
 
+## Unreleased
+
+- Add the `baseline` command, which generates `workspace/baseline/` with model calls and stops before research.
+- Add the `evaluate` command, which scores one skill unchanged into `workspace/evaluations/<label>/` without running the researcher.
+- Add the `runs_per_eval` and `noise_margin` config fields, which repeat every eval and compare mean scores so that scoring noise does not decide a result.
+- Add the optional `verifier` config field, a deterministic check that can cap an eval's score.
+- Add the optional `input_files` eval field, which limits the input files a producer and judge see.
+- Record a run manifest of input fingerprints, which `--resume` checks before continuing a run.
+- Require a role file in `roles/` or `.flue/roles/` for every role label in `config.json`, and add its text to that role's prompt.
+- Keep `expectations` and `scoring_dimensions` out of the producer prompt, so a producer is not graded on reading the judge's criteria.
+- Check the seed skill and guidance skill before the baseline, so a wrong path stops a `research` run before any model call.
+- Reject symbolic links in skill directories and in directories mounted into prompts.
+
 ## 0.1.0
 
 - Establish the installable Skills Autoresearch CLI package.
