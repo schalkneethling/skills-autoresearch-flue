@@ -43,7 +43,7 @@ const EXPECTED_BIN = Object.freeze({
   "skills-autoresearch-flue": "./dist/bin/skills-autoresearch-flue.js"
 });
 const EXPECTED_DEPENDENCIES = Object.freeze({
-  "@flue/runtime": "2.0.3",
+  "@flue/runtime": "2.3.1",
   valibot: "^1.4.2"
 });
 const EXPECTED_FILE_ALLOWLIST = Object.freeze([

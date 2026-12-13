@@ -4,7 +4,7 @@ The model-backed alpha run uses Varlock to inject provider credentials into the 
 
 The current alpha harness is Flue-first:
 
-- `packages/skills-autoresearch/src/flue-agents.ts` defines addressable producer, judge, researcher, and determinizer agents for Flue 2.0.3.
+- `packages/skills-autoresearch/src/flue-agents.ts` defines addressable producer, judge, researcher, and determinizer agents for Flue 2.3.1.
 - `packages/skills-autoresearch/src/flue-runtime.ts` owns the application-level `start()`/`init()`/`dispatch()`/`read()` boundary.
 - `packages/skills-autoresearch/src/flue-harness.ts` adapts role dispatch into the autoresearch loop, and `packages/skills-autoresearch/src/flue-runner.ts` owns CLI lifecycle.
 - `fixtures/projects/release-notes-alpha/` is the committed alpha fixture.

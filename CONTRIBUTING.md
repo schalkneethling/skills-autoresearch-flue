@@ -61,7 +61,7 @@ tests/
 
 ## Flue Integration
 
-Flue is not incidental here; it is the harness layer. Production uses Flue 2.0.3 through four addressable top-level functions in `packages/skills-autoresearch/src/flue-agents.ts`: producer, judge, researcher, and determinizer. Each has a schema-backed submit tool. `packages/skills-autoresearch/src/flue-runtime.ts` owns the `start()`/`init()`/`dispatch()`/`read()` boundary, requires exactly one value on the expected data channel, validates it again, and always stops the process-local, in-memory runtime in `finally`.
+Flue is not incidental here; it is the harness layer. Production uses Flue 2.3.1 through four addressable top-level functions in `packages/skills-autoresearch/src/flue-agents.ts`: producer, judge, researcher, and determinizer. Each has a schema-backed submit tool. `packages/skills-autoresearch/src/flue-runtime.ts` owns the `start()`/`init()`/`dispatch()`/`read()` boundary, requires exactly one value on the expected data channel, validates it again, and always stops the process-local, in-memory runtime in `finally`.
 
 `packages/skills-autoresearch/src/flue-harness.ts` adapts application orchestration to that runtime, while `packages/skills-autoresearch/src/flue-runner.ts` owns CLI lifecycle directly. The Flue 2 migration removed beta workflows, profiles, `session.task`, `@flue/cli`, `flue build`, and direct `pnpm exec flue run <workflow>` invocation.
 

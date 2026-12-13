@@ -1,4 +1,11 @@
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Context } from "@earendil-works/pi-ai";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  getSystemMessageText,
+  type Context,
+  type SystemMessage
+} from "@earendil-works/pi-ai";
 import { init } from "@flue/runtime";
 import { start } from "@flue/runtime/node";
 import { readdir } from "node:fs/promises";
@@ -17,8 +24,20 @@ async function fixtureInventory(): Promise<string[]> {
   return entries.filter((entry) => !entry.startsWith("node_modules/")).sort((left, right) => left.localeCompare(right));
 }
 
+/** The provider receives the system prompt and the tool declarations as system messages, not as fields of the context. */
+function systemMessages(context: Context | undefined): SystemMessage[] {
+  return (context?.messages ?? []).filter((message): message is SystemMessage => message.role === "system");
+}
+
+function systemPrompt(context: Context | undefined): string {
+  return systemMessages(context).map(getSystemMessageText).join("\n\n");
+}
+
 function toolNames(context: Context): string[] {
-  return (context.tools ?? []).map((tool) => tool.name).sort((left, right) => left.localeCompare(right));
+  return systemMessages(context)
+    .flatMap((message) => message.toolsAdded ?? [])
+    .map(({ name }) => name)
+    .sort((left, right) => left.localeCompare(right));
 }
 
 describe("Flue 2 role boundary compatibility", () => {
@@ -103,15 +122,15 @@ describe("Flue 2 role boundary compatibility", () => {
       expect(observedModels).toEqual([producerModel, judgeModel, judgeModel]);
 
       const [producerContext, firstJudgeContext, retryJudgeContext] = observedContexts;
-      expect(producerContext?.systemPrompt).toContain("ROLE_BOUNDARY_PRODUCER_ONLY");
-      expect(producerContext?.systemPrompt).not.toContain("ROLE_BOUNDARY_JUDGE_ONLY");
+      expect(systemPrompt(producerContext)).toContain("ROLE_BOUNDARY_PRODUCER_ONLY");
+      expect(systemPrompt(producerContext)).not.toContain("ROLE_BOUNDARY_JUDGE_ONLY");
       expect(JSON.stringify(producerContext?.messages)).toContain(producerRequest);
       expect(JSON.stringify(producerContext?.messages)).not.toContain(judgeRequest);
       expect(toolNames(producerContext!)).toEqual(["submit_producer_output", "task"]);
 
       for (const context of [firstJudgeContext, retryJudgeContext]) {
-        expect(context?.systemPrompt).toContain("ROLE_BOUNDARY_JUDGE_ONLY");
-        expect(context?.systemPrompt).not.toContain("ROLE_BOUNDARY_PRODUCER_ONLY");
+        expect(systemPrompt(context)).toContain("ROLE_BOUNDARY_JUDGE_ONLY");
+        expect(systemPrompt(context)).not.toContain("ROLE_BOUNDARY_PRODUCER_ONLY");
         expect(JSON.stringify(context?.messages)).toContain(judgeRequest);
         expect(JSON.stringify(context?.messages)).not.toContain(producerRequest);
         expect(JSON.stringify(context?.messages)).not.toContain("A deterministic producer artifact.");

@@ -4,7 +4,7 @@
 >
 > This draft describes the harness as it was on that date and has not been updated since. The following statements in it are no longer true:
 >
-> - Dependencies: the harness now uses `@flue/runtime` 2.0.3 and no longer depends on `@flue/cli`, so the dependency fix in the setup step does not apply.
+> - Dependencies: the harness now uses `@flue/runtime` 2.3.1 and no longer depends on `@flue/cli`, so the dependency fix in the setup step does not apply.
 > - Project layout: a project also needs `roles/`, with one Markdown file per role label in `config.json`.
 > - Resume: `--resume` now continues an interrupted baseline or research run from the last valid phase.
 > - Cost: Flue runs now record token usage and cost, and `budget_usd` is enforced.

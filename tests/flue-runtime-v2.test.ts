@@ -1,4 +1,12 @@
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type Context } from "@earendil-works/pi-ai";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+  getSystemMessageText,
+  type Context,
+  type SystemMessage
+} from "@earendil-works/pi-ai";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,8 +61,20 @@ const determinizationOutput = {
   ]
 };
 
+/** The provider receives the system prompt and the tool declarations as system messages, not as fields of the context. */
+function systemMessages(context: Context | undefined): SystemMessage[] {
+  return (context?.messages ?? []).filter((message): message is SystemMessage => message.role === "system");
+}
+
+function systemPrompt(context: Context | undefined): string {
+  return systemMessages(context).map(getSystemMessageText).join("\n\n");
+}
+
 function toolNames(context: Context): string[] {
-  return (context.tools ?? []).map(({ name }) => name).sort((left, right) => left.localeCompare(right));
+  return systemMessages(context)
+    .flatMap((message) => message.toolsAdded ?? [])
+    .map(({ name }) => name)
+    .sort((left, right) => left.localeCompare(right));
 }
 
 describe("Flue 2 production role runtime", () => {
@@ -173,7 +193,12 @@ describe("Flue 2 production role runtime", () => {
       ).toBe(5);
 
       for (const result of [producer, judge, researcher, determinizer, alternateProducer]) {
-        expect(result.usage.inputTokens).toBeGreaterThan(0);
+        // The provider reports prompt tokens as cache writes or cache reads when Flue sends a session id, so input alone can be 0.
+        const promptTokens =
+          (result.usage.inputTokens ?? 0) +
+          (result.usage.cacheCreationInputTokens ?? 0) +
+          (result.usage.cacheReadInputTokens ?? 0);
+        expect(promptTokens).toBeGreaterThan(0);
         expect(result.usage.outputTokens).toBeGreaterThan(0);
         expect(result.costUsd).toBe(0);
         expect(result.submissionId).not.toHaveLength(0);
@@ -199,43 +224,43 @@ describe("Flue 2 production role runtime", () => {
         determinizerContext,
         alternateProducerContext
       ] = observedContexts;
-      expect(producerContext?.systemPrompt).toContain("AUTORESEARCH_PRODUCER_ONLY");
-      expect(producerContext?.systemPrompt).toContain("Follow the supplied skill closely");
-      expect(producerContext?.systemPrompt).toContain("concrete output files only");
-      expect(producerContext?.systemPrompt).toContain("Never self-score");
+      expect(systemPrompt(producerContext)).toContain("AUTORESEARCH_PRODUCER_ONLY");
+      expect(systemPrompt(producerContext)).toContain("Follow the supplied skill closely");
+      expect(systemPrompt(producerContext)).toContain("concrete output files only");
+      expect(systemPrompt(producerContext)).toContain("Never self-score");
       expect(toolNames(producerContext!)).toEqual(["submit_producer_output", "task"]);
-      expect(alternateProducerContext?.systemPrompt).toContain("AUTORESEARCH_PRODUCER_ONLY");
+      expect(systemPrompt(alternateProducerContext)).toContain("AUTORESEARCH_PRODUCER_ONLY");
       expect(JSON.stringify(alternateProducerContext?.messages)).not.toContain("Produce the isolated artifact");
 
       for (const context of [firstJudgeContext, retryJudgeContext]) {
-        expect(context?.systemPrompt).toContain("AUTORESEARCH_JUDGE_ONLY");
-        expect(context?.systemPrompt).not.toContain("AUTORESEARCH_PRODUCER_ONLY");
-        expect(context?.systemPrompt).toContain("independent evaluator");
-        expect(context?.systemPrompt).toContain("score only the supplied producer outputs");
-        expect(context?.systemPrompt).toContain("Do not credit a requirement merely because");
-        expect(context?.systemPrompt).toContain("Give specific rationales");
-        expect(context?.systemPrompt).toContain(
+        expect(systemPrompt(context)).toContain("AUTORESEARCH_JUDGE_ONLY");
+        expect(systemPrompt(context)).not.toContain("AUTORESEARCH_PRODUCER_ONLY");
+        expect(systemPrompt(context)).toContain("independent evaluator");
+        expect(systemPrompt(context)).toContain("score only the supplied producer outputs");
+        expect(systemPrompt(context)).toContain("Do not credit a requirement merely because");
+        expect(systemPrompt(context)).toContain("Give specific rationales");
+        expect(systemPrompt(context)).toContain(
           "omissions, invented facts, regressions, unsafe assumptions, and unsupported claims"
         );
-        expect(context?.systemPrompt).toContain("Do not create, rewrite, or improve");
+        expect(systemPrompt(context)).toContain("Do not create, rewrite, or improve");
         expect(JSON.stringify(context?.messages)).not.toContain("A deterministic producer artifact.");
         expect(toolNames(context!)).toEqual(["submit_judge_result", "task"]);
       }
       expect(JSON.stringify(retryJudgeContext?.messages)).toMatch(/validation|number/iu);
 
       for (const context of [firstResearchContext, retryResearchContext]) {
-        expect(context?.systemPrompt).toContain("AUTORESEARCH_RESEARCHER_ONLY");
-        expect(context?.systemPrompt).toContain("smallest effective change");
-        expect(context?.systemPrompt).toContain("Preserve the skill's intended scope");
-        expect(context?.systemPrompt).toContain("avoid overfitting to a single fixture");
-        expect(context?.systemPrompt).toContain("auditable skill-file patch");
-        expect(context?.systemPrompt).toContain("application remains owned by the harness");
+        expect(systemPrompt(context)).toContain("AUTORESEARCH_RESEARCHER_ONLY");
+        expect(systemPrompt(context)).toContain("smallest effective change");
+        expect(systemPrompt(context)).toContain("Preserve the skill's intended scope");
+        expect(systemPrompt(context)).toContain("avoid overfitting to a single fixture");
+        expect(systemPrompt(context)).toContain("auditable skill-file patch");
+        expect(systemPrompt(context)).toContain("application remains owned by the harness");
         expect(toolNames(context!)).toEqual(["submit_research_patch", "task"]);
       }
       expect(JSON.stringify(retryResearchContext?.messages)).toContain("structured-submission-required");
 
-      expect(determinizerContext?.systemPrompt).toContain("AUTORESEARCH_DETERMINIZER_ONLY");
-      expect(determinizerContext?.systemPrompt).toContain("Remain read-only");
+      expect(systemPrompt(determinizerContext)).toContain("AUTORESEARCH_DETERMINIZER_ONLY");
+      expect(systemPrompt(determinizerContext)).toContain("Remain read-only");
       expect(toolNames(determinizerContext!)).toEqual(["submit_determinization_analysis", "task"]);
 
       expect(await readdir(workspace)).toEqual(inventoryBefore);
