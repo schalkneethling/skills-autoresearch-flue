@@ -33,14 +33,14 @@
     "@types/node": "^26.2.0",
     "@varlock/1password-plugin": "^2.0.3",
     "eslint": "^10.8.1",
-    "knip": "^6.32.0",
+    "knip": "^6.32.2",
     "prettier": "^3.9.6",
-    "publint": "0.3.23",
+    "publint": "0.3.24",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.66.0",
+    "typescript-eslint": "^8.67.0",
     "valibot": "^1.4.2",
     "varlock": "^1.16.1",
-    "vitest": "^4.1.10",
+    "vitest": "^5.0.0",
     "wrangler": "^4.123.0"
   },
   "engines": {
