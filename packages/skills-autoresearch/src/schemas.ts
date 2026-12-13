@@ -37,7 +37,15 @@ export const TrackSchema = v.object({
 export const VerifierConfigSchema = v.object({
   command: v.pipe(v.array(v.pipe(v.string(), v.minLength(1))), v.minLength(1)),
   timeout_seconds: v.optional(v.pipe(v.number(), v.minValue(1), v.maxValue(3600)), 60),
-  failed_score_cap: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1)), 0)
+  failed_score_cap: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1)), 0),
+  /**
+   * Whether a failed verdict copies the end of the command's stderr and stdout
+   * into the score, which the research prompt shows to the researcher. Off by
+   * default, so a verifier that runs hidden checks does not reveal them: the
+   * score then says only how the verifier ended (exit code, timeout, or
+   * stopped). `verifier-result.json` keeps the output either way.
+   */
+  show_output_to_researcher: v.optional(v.boolean(), false)
 });
 
 /**

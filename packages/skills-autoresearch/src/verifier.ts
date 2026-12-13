@@ -32,11 +32,11 @@ export interface VerifyEvalOptions {
 
 /** How much verifier output is kept in `verifier-result.json`, per stream. */
 const MAX_PERSISTED_OUTPUT_CHARS = 4_000;
-/** How much verifier output is copied into the score, where the researcher reads it. */
+/** How much verifier output is copied into the score when `show_output_to_researcher` is on. */
 const MAX_SCORE_DETAIL_CHARS = 2_000;
 const MAX_VERIFIER_OUTPUT_BYTES = 1024 * 1024;
 const PHASE_WORKSPACES_DIRECTORY = ".phase-workspaces";
-/** The harness's own model credential. The verifier's output is persisted and shown to the researcher. */
+/** The harness's own model credential. The verifier's output is persisted, and can be shown to the researcher. */
 const WITHHELD_ENVIRONMENT_VARIABLES = ["ANTHROPIC_API_KEY"];
 
 /**
@@ -53,7 +53,12 @@ export async function applyVerifier(options: VerifyEvalOptions, judgeScore: Eval
   const verification = {
     passed: result.passed,
     judge_total_score: judgeScore.total_score,
-    ...(result.passed ? {} : { failed_score_cap: options.verifier.failed_score_cap, detail: describeFailure(result) })
+    ...(result.passed
+      ? {}
+      : {
+          failed_score_cap: options.verifier.failed_score_cap,
+          detail: describeFailure(result, options.verifier.show_output_to_researcher)
+        })
   };
   return {
     ...judgeScore,
@@ -230,12 +235,22 @@ function fingerprintOutputFiles(outputFiles: OutputFile[]): VerifierResult["outp
     .sort((left, right) => left.path.localeCompare(right.path));
 }
 
-function describeFailure(result: VerifierResult): string {
+/**
+ * The text a failed verdict puts in the score. Every reader of a score sees it,
+ * and the researcher is one of them: the research prompt and the score files in
+ * the research workspace both carry the score. So the command's output is added
+ * only when the project opted in; otherwise this says how the verifier ended and
+ * nothing the command printed.
+ */
+function describeFailure(result: VerifierResult, includeOutput: boolean): string {
   const reason = result.timed_out
     ? "Verifier timed out."
     : result.exit_code === null
       ? "Verifier was stopped before it exited."
       : `Verifier exited with code ${result.exit_code}.`;
+  if (!includeOutput) {
+    return reason;
+  }
   const output = [result.stderr.trim(), result.stdout.trim()].filter(Boolean).join("\n");
   return output ? `${reason}\n${tail(output, MAX_SCORE_DETAIL_CHARS)}` : reason;
 }

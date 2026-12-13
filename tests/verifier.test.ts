@@ -1,10 +1,11 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   ModelClient,
   ModelCompletion,
   ModelEvalAgent,
-  ModelRequest
+  ModelRequest,
+  ModelSkillResearcher
 } from "../packages/skills-autoresearch/src/model-agent.js";
 import { orchestrateBaseline } from "../packages/skills-autoresearch/src/orchestrator.js";
 import { buildResearchPrompt } from "../packages/skills-autoresearch/src/prompts/research-prompt.js";
@@ -29,7 +30,12 @@ const result = readFileSync(join(process.env.AUTORESEARCH_OUTPUT_DIR, "RESULT.md
 if (!result.includes("risk")) { console.error("RESULT.md does not mention risk"); process.exit(1); }
 `;
 
-const verifier: VerifierConfig = { command: ["node", "verify.mjs"], timeout_seconds: 30, failed_score_cap: 0.25 };
+const verifier: VerifierConfig = {
+  command: ["node", "verify.mjs"],
+  timeout_seconds: 30,
+  failed_score_cap: 0.25,
+  show_output_to_researcher: false
+};
 
 async function producedEval(resultContents: string) {
   const root = await tempProject();
@@ -59,7 +65,12 @@ test("config.json accepts a verifier and applies its defaults", () => {
     { ...syntheticConfig, verifier: { command: ["node", "verify.mjs"] } },
     "config.json"
   );
-  expect(config.verifier).toEqual({ command: ["node", "verify.mjs"], timeout_seconds: 60, failed_score_cap: 0 });
+  expect(config.verifier).toEqual({
+    command: ["node", "verify.mjs"],
+    timeout_seconds: 60,
+    failed_score_cap: 0,
+    show_output_to_researcher: false
+  });
   expect(() => parseWithSchema(ProjectConfigSchema, { ...syntheticConfig, verifier: { command: [] } }, "c")).toThrow();
   expect(() =>
     parseWithSchema(ProjectConfigSchema, { ...syntheticConfig, verifier: { command: ["x"], failed_score_cap: 2 } }, "c")
@@ -105,7 +116,8 @@ test("a failing verdict caps the total score and keeps the judge's total for aud
     passed: false,
     judge_total_score: 0.8,
     failed_score_cap: 0.25,
-    detail: "Verifier exited with code 1.\nRESULT.md does not mention risk"
+    // By default the score says how the verifier ended and nothing it printed.
+    detail: "Verifier exited with code 1."
   });
   expect(() => validateEvalScore(verified, evalCase, track)).not.toThrow();
   expect(() => validateEvalScore({ ...verified, total_score: 0.8 }, evalCase, track)).toThrow(
@@ -114,6 +126,17 @@ test("a failing verdict caps the total score and keeps the judge's total for aud
   expect(aggregateScores(syntheticConfig, [verified]).overall.normalizedScore).toBe(0.25);
   const persisted = JSON.parse(await readFile(join(evalOutputDir, "verifier-result.json"), "utf8"));
   expect(persisted).toMatchObject({ passed: false, exit_code: 1, stderr: "RESULT.md does not mention risk\n" });
+});
+
+test("the score carries the verifier's output only when the project opts in", async () => {
+  const { options } = await producedEval("Parser added.\n");
+
+  const verified = await applyVerifier(
+    { ...options, verifier: { ...verifier, show_output_to_researcher: true } },
+    judged
+  );
+
+  expect(verified.verification?.detail).toBe("Verifier exited with code 1.\nRESULT.md does not mention risk");
 });
 
 test("a failed verdict never raises a judge total that is already below the cap", async () => {
@@ -323,5 +346,129 @@ test("resume checks the verifier verdict even when the judge transcript is gone"
   await writeFile(verdictPath, JSON.stringify({ ...verdict, passed: true, exit_code: 0 }));
   await expect(orchestrateBaseline({ projectRoot: root, resume: true })).rejects.toThrow(
     "persisted score does not match the verifier verdict"
+  );
+});
+
+/** A hidden check: it prints the same secret text to stderr and stdout, then fails. */
+const HIDDEN_CHECK_OUTPUT = "hidden-check-7f3a: expected section 'Rollback plan'";
+const HIDDEN_CHECK_SCRIPT = `
+console.error(${JSON.stringify(HIDDEN_CHECK_OUTPUT)});
+console.log(${JSON.stringify(HIDDEN_CHECK_OUTPUT)});
+process.exit(1);
+`;
+
+async function readTree(root: string): Promise<string> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  const contents = await Promise.all(
+    entries.filter((entry) => entry.isFile()).map((entry) => readFile(join(entry.parentPath, entry.name), "utf8"))
+  );
+  return contents.join("\n");
+}
+
+/** Runs a baseline whose verifier fails, then one research iteration, and returns what the researcher was given. */
+async function researchAfterFailedHiddenCheck(showOutput: boolean | undefined) {
+  const root = await tempProject();
+  await writeFixture(
+    root,
+    {
+      ...syntheticConfig,
+      max_iterations: 1,
+      verifier: {
+        command: ["node", "hidden-check.mjs"],
+        ...(showOutput !== undefined && { show_output_to_researcher: showOutput })
+      }
+    },
+    syntheticEvals
+  );
+  await writeFile(join(root, "hidden-check.mjs"), HIDDEN_CHECK_SCRIPT);
+  const seedSkillDir = join(root, "seed-skill");
+  await mkdir(seedSkillDir, { recursive: true });
+  await writeFile(join(seedSkillDir, "SKILL.md"), "# Release Summary\n");
+  const produced = JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Parser added.\n" }] });
+  const client = new QueueModelClient([
+    produced,
+    JSON.stringify(judged),
+    JSON.stringify({
+      summary: "Add risk guidance.",
+      resource_decisions: [{ path: "SKILL.md", placement: "skill", reason: "Core instructions." }],
+      changes: [{ path: "SKILL.md", contents: "# Release Summary\n\nMention risk.\n" }]
+    }),
+    produced,
+    JSON.stringify(judged)
+  ]);
+
+  await orchestrateBaseline({
+    projectRoot: root,
+    agent: new ModelEvalAgent(client),
+    researcher: new ModelSkillResearcher(client),
+    runResearch: true,
+    seedSkillDir
+  });
+
+  const researchRequests = client.requests.filter((request) => request.phase?.startsWith("research iteration"));
+  expect(researchRequests).toHaveLength(1);
+  const workspace = join(root, "workspace");
+  return {
+    prompt: researchRequests[0].prompt,
+    system: researchRequests[0].system,
+    // Every file the harness mounted for the researcher, and everything the research phase wrote into the skill.
+    researchWorkspace: await readTree(join(workspace, ".phase-workspaces", "research-1")),
+    candidateSkill: await readTree(join(workspace, "iterations", "1", "skill")),
+    baselineScore: await readFile(join(workspace, "baseline", "scores-0.json"), "utf8"),
+    verdict: JSON.parse(await readFile(join(workspace, "baseline", "notes-001", "verifier-result.json"), "utf8"))
+  };
+}
+
+test("by default no verifier output reaches the researcher, and the human still gets all of it", async () => {
+  const given = await researchAfterFailedHiddenCheck(undefined);
+
+  // The researcher learns that the verifier failed and how it ended.
+  expect(given.prompt).toContain("Verifier failures:");
+  expect(given.prompt).toContain("- notes-001: judge total 0.8/1, capped to 0. Verifier exited with code 1.");
+  // Nothing the command printed is in the prompt, the mounted files, the persisted score, or RESEARCH.md.
+  for (const [where, text] of Object.entries({
+    prompt: given.prompt,
+    system: given.system,
+    researchWorkspace: given.researchWorkspace,
+    candidateSkill: given.candidateSkill,
+    baselineScore: given.baselineScore
+  })) {
+    expect(text, where).not.toContain("hidden-check-7f3a");
+    expect(text, where).not.toContain("Rollback plan");
+  }
+  expect(given.candidateSkill).toContain("# Research Summary");
+  // verifier-result.json keeps both streams for the person reviewing the run.
+  expect(given.verdict).toMatchObject({
+    passed: false,
+    exit_code: 1,
+    stderr: `${HIDDEN_CHECK_OUTPUT}\n`,
+    stdout: `${HIDDEN_CHECK_OUTPUT}\n`
+  });
+});
+
+test("show_output_to_researcher puts the verifier's output in the research prompt", async () => {
+  const given = await researchAfterFailedHiddenCheck(true);
+
+  expect(given.prompt).toContain(HIDDEN_CHECK_OUTPUT);
+});
+
+test("resume refuses a score whose verifier detail holds output the current setting hides", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, verifier }, syntheticEvals);
+  await writeFile(join(root, "verify.mjs"), VERIFY_SCRIPT);
+  const client = new QueueModelClient([
+    JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Parser added.\n" }] }),
+    JSON.stringify(judged)
+  ]);
+  await orchestrateBaseline({ projectRoot: root, agent: new ModelEvalAgent(client) });
+
+  // A harness version before this setting wrote the command's output into the score.
+  const scorePath = join(root, "workspace", "baseline", "scores-0.json");
+  const persisted = JSON.parse(await readFile(scorePath, "utf8"));
+  persisted.verification.detail = "Verifier exited with code 1.\nRESULT.md does not mention risk";
+  await writeFile(scorePath, JSON.stringify(persisted));
+
+  await expect(orchestrateBaseline({ projectRoot: root, resume: true })).rejects.toThrow(
+    "its verification.detail was written under a different verifier.show_output_to_researcher setting"
   );
 });

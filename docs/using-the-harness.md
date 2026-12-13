@@ -445,13 +445,15 @@ A judge is a model, so it can be talked into a good score by output that is wron
 "verifier": {
   "command": ["node", "scripts/verify.mjs"],
   "timeout_seconds": 60,
-  "failed_score_cap": 0
+  "failed_score_cap": 0,
+  "show_output_to_researcher": false
 }
 ```
 
 - `command`: the argument list to run. It runs without a shell, with the project root as its working directory, so a relative script path resolves against the project.
 - `timeout_seconds`: optional, default 60. When the time is up the harness stops the verifier with `SIGKILL`, which the command cannot catch, and records a failed verdict.
 - `failed_score_cap`: optional, default 0. A fraction of the eval's `max_score`. A failed verdict lowers `total_score` to at most this fraction; it never raises a score.
+- `show_output_to_researcher`: optional, default `false`. Whether the researcher sees what the command printed when it failed. See [What the researcher sees](#what-the-researcher-sees).
 
 The verifier runs once per eval (once per eval in every run when `runs_per_eval` is above 1), after the judge has scored the output, in `baseline`, `evaluate` and `research` runs. The harness gives it three environment variables:
 
@@ -461,7 +463,7 @@ The verifier runs once per eval (once per eval in every run when `runs_per_eval`
 | `AUTORESEARCH_EVAL_ID`      | The eval's `id`, so one script can apply different checks per eval.                     |
 | `AUTORESEARCH_PROJECT_ROOT` | The project root, for reading `input/`, `reference/` or `evals/`.                       |
 
-`ANTHROPIC_API_KEY` is removed from the verifier's environment, because its output is persisted and shown to the researcher.
+`ANTHROPIC_API_KEY` is removed from the verifier's environment, because its output is persisted and can be shown to the researcher.
 
 Exit code 0 passes. Any other exit code fails, and so does running past the timeout. A command that cannot start, for example a misspelled executable, stops the run with an error; it is treated as a configuration mistake and not as a failed verdict.
 
@@ -476,12 +478,33 @@ The verdict is written beside the eval's output as `verifier-result.json`, with 
     "passed": false,
     "judge_total_score": 0.8,
     "failed_score_cap": 0,
-    "detail": "Verifier exited with code 1.\nRESULT.md does not mention risk"
+    "detail": "Verifier exited with code 1."
   }
 }
 ```
 
-The dimensions and `judge_total_score` keep what the judge decided; `total_score` is what counts toward aggregates, the target score and regression checks. The judge transcript keeps the judge's uncapped score. The judge never sees the verdict, and the researcher is told which evals failed verification and why, so write failure messages to stderr that explain what to fix.
+The dimensions and `judge_total_score` keep what the judge decided; `total_score` is what counts toward aggregates, the target score and regression checks. The judge transcript keeps the judge's uncapped score. The judge never sees the verdict.
+
+### What the researcher sees
+
+The researcher is always told which evals failed verification, because the research prompt includes every score. How much more it learns depends on `show_output_to_researcher`:
+
+| Setting           | `verification.detail` in the score, and so in the research prompt                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `false` (default) | Only how the verifier ended: `Verifier exited with code 1.`, `Verifier timed out.`, or that it was stopped. |
+| `true`            | That line, followed by the last 2,000 characters of the command's stderr and stdout.                        |
+
+The default hides the output so that a verifier can run hidden checks: tests the skill must pass without the researcher being able to read them and tune the skill to their wording. `verifier-result.json` keeps the output under both settings, so you can still read why a check failed.
+
+Set it to `true` when the verifier checks something the researcher should fix directly, such as JSON that does not parse, and write failure messages to stderr that explain what to fix.
+
+Hiding the output covers the score, which is the only place the harness copies it. Three things remain yours to arrange:
+
+- Keep hidden check files out of `evals/`, `reference/` and the seed skill. The research prompt includes those directories, so a test file stored there is shown to the researcher in full. A directory such as `hidden-checks/` in the project root is not read by any prompt.
+- The exit code is shown. A verifier that encodes which check failed in its exit code tells the researcher that much.
+- `determinize report` reads an iteration's `outputs/` directory, which holds `verifier-result.json`, so the determinizer model does see verifier output. It is a separate command with its own model, and its report goes to you, not to the researcher.
+
+Changing this setting changes `config.json`, so a run started under the other setting cannot be resumed; see [Run manifest](#run-manifest).
 
 `--resume` reuses a persisted verdict only when its command and output-file hashes still match; a verdict that does not match stops the run with an `Invalid verifier result` error, it is not run again. Resume also checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is not verified; generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
 

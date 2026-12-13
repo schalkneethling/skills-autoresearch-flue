@@ -129,7 +129,10 @@ function formatRegressionContext(
   ];
 }
 
-/** Names the evals whose output failed the project's deterministic verifier, which capped their score. */
+/**
+ * Names the evals whose output failed the project's deterministic verifier, which capped their score.
+ * `verification.detail` holds the verifier's output only when the project set `verifier.show_output_to_researcher`.
+ */
 function formatVerifierFailures(previousScores: EvalScore[]): string[] {
   const failed = previousScores.filter((score) => score.verification?.passed === false);
   if (failed.length === 0) {
