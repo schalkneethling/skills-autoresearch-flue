@@ -21,20 +21,28 @@ The harness should:
 
 ```text
 .flue/
-  roles/                      Application-level role labels and prompt context.
+  roles/                      Role files read only when the repository root is the project root.
 docs/
   alpha-run.md                Alpha run and credential workflow.
   using-the-harness.md        User guide for running custom skill projects.
 fixtures/
   baseline/                   Imported legacy baseline fixture data.
   projects/release-notes-alpha/
-                              Committed alpha project fixture.
+                              Committed alpha project fixture, with its own roles/.
 packages/
   skills-autoresearch/
     catalog/deterministic-assets/
                                Package-owned reusable asset catalog.
     src/
       orchestrator.ts          Baseline and research iteration loop.
+      evaluation.ts            The evaluate command: score one skill unchanged.
+      repeat-runs.ts           runs_per_eval and noise_margin: run statistics and decision rules.
+      resume.ts                Validation of artifacts reused by --resume.
+      run-manifest.ts          Input fingerprints that --resume checks.
+      verifier.ts              Optional deterministic check of producer output.
+      cost.ts                  Model call preview, observed cost, and budget.
+      flue-roles.ts            Role file loading from a project's roles/ or .flue/roles/.
+      prompts/                 Producer, judge, and researcher prompt builders.
       run-options.ts           Canonical normalized run options used by CLI and Flue adapters.
       project-layout.ts        Canonical generated-artifact paths and filenames.
       artifact-lifecycle.ts    Provider-independent transcript and research-artifact persistence.
@@ -43,7 +51,7 @@ packages/
       flue-runtime.ts          Application-owned Flue runtime and validated result dispatch.
       flue-harness.ts          Autoresearch adapters for the Flue role dispatcher.
       flue-runner.ts           CLI parsing, application events, and runtime lifecycle.
-      model-agent.ts           Prompt builders, schemas, artifact application helpers.
+      model-agent.ts           Model requests, prompt file selection, artifact application helpers.
       runner.ts                Eval runner and concurrency helper.
       sandbox.ts               Local readonly/write sandbox abstraction.
       schemas.ts               Valibot schemas and public data contracts.
@@ -88,13 +96,18 @@ workspace/iterations/<n>/
     verifier-result.json        only when config.json sets a verifier
   scores-0.json
   summary.json
+  repeat-runs/<k>/              runs 2 and later, only when runs_per_eval is above 1
+    scores-0.json
+    outputs/<eval-id>/
 ```
+
+`workspace/baseline/` and `workspace/evaluations/<label>/` hold the same `repeat-runs/<k>/` directory when `runs_per_eval` is above 1.
 
 Generated `workspace/iterations/` output should not be committed for normal fixtures unless the fixture is intentionally recording a specific run.
 
 ## Data Contracts
 
-Schemas live in `packages/skills-autoresearch/src/schemas.ts`.
+Run schemas live in `packages/skills-autoresearch/src/schemas.ts`. Determinization schemas live in `packages/skills-autoresearch/src/determinization/schemas.ts` and `determinization/catalog.ts`.
 
 Important contracts:
 
@@ -104,13 +117,13 @@ Important contracts:
 - `VerifierConfigSchema` and `VerifierResultSchema`
 - `ModelProduceResponseSchema`
 - `SkillResearchPatchSchema`
-- `AnalysisOpportunitiesDocumentSchema`
-- `CatalogIndexSchema` and `CatalogDomainDocumentSchema`
+- `AnalysisOpportunitiesDocumentSchema` (in `determinization/schemas.ts`)
+- `CatalogIndexSchema` and `CatalogDomainDocumentSchema` (in `determinization/catalog.ts`)
 
 When changing a schema:
 
 - Update fixture files if needed.
-- Update prompt examples in `packages/skills-autoresearch/src/model-agent.ts`.
+- Update prompt examples in `packages/skills-autoresearch/src/prompts/`.
 - Update docs if user-facing config changes.
 - Add or update tests that parse and validate the new shape.
 
@@ -250,7 +263,8 @@ The harness writes many files under `workspace/`.
 For repeatable fixture runs, start the run with cleanup enabled:
 
 ```bash
-pnpm exec skills-autoresearch --project fixtures/projects/release-notes-alpha --with-baseline --research --with-cleanup --score-dir path/to/scores
+pnpm run build
+node packages/skills-autoresearch/dist/bin/skills-autoresearch.js --project fixtures/projects/release-notes-alpha --with-baseline --research --with-cleanup --score-dir path/to/scores
 ```
 
 `--with-cleanup` removes generated iterations, resume backups, and the guidance ledger before the run while preserving the baseline and project inputs. Score files and summaries otherwise keep their conservative exclusive-write behavior.
@@ -269,6 +283,6 @@ pnpm exec skills-autoresearch --project fixtures/projects/release-notes-alpha --
 
 - Only Anthropic is supported in the committed config.
 - Cross-provider judging is planned but not implemented.
-- Resume/retry behavior is still basic.
+- `--resume` recovers application artifacts (scores, transcripts, producer output, candidate research) phase by phase. It does not resume a model conversation, and a failed model call is not retried within a run.
 - The alpha fixture has one eval case and one track.
 - Flue persistence is process-local and in-memory. Beta conversation state was not migrated; durable submissions and runtime-level resume remain future work. Existing application artifact resume remains available.

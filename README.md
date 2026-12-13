@@ -52,7 +52,7 @@ pnpm run alpha:research
 pnpm run alpha:determinize
 ```
 
-The `baseline`, `smoke`, `research`, and `determinize` commands derive normal payload fields and the session name, use project configuration, and avoid inline JSON. The application CLI also accepts `--payload` for advanced debugging; Flue 2 is started, addressed, and stopped inside the process rather than through `flue run`.
+The `baseline`, `evaluate`, `smoke`, `research`, and `determinize` commands derive normal payload fields and the session name, use project configuration, and avoid inline JSON. The `skills-autoresearch-flue` binary behind `pnpm run autoresearch` also accepts `--payload` for advanced debugging; Flue 2 is started, addressed, and stopped inside the process rather than through `flue run`.
 
 `baseline` generates `workspace/baseline/` with model calls and stops before research. `smoke` and `research` import that baseline. `evaluate` scores one skill unchanged into `workspace/evaluations/<label>/` and runs no researcher.
 
@@ -60,7 +60,7 @@ The `baseline`, `smoke`, `research`, and `determinize` commands derive normal pa
 
 `alpha:research` runs the model-backed Flue harness through `varlock run`.
 
-Flue-backed commands are quiet by default and write append-only application events, results, and errors under the target project's `workspace/run-logs/`. Pass `-- --verbose` to print debug application events and the structured result, or `-- --no-run-log` to opt out. These logs intentionally exclude Flue's full prompt and tool stream.
+Flue-backed commands print compact progress by default (the run-log path, the planned model calls, each phase and eval, scores, and a one-line result) and write append-only application events, results, and errors under the target project's `workspace/run-logs/`. Append `--verbose` to print debug application events and the structured result, or `--no-run-log` to opt out, for example `pnpm run alpha:smoke --verbose`. Do not put `--` before these flags on the `alpha:*` scripts: pnpm passes that second `--` through and the command fails. These logs hold application events only, never prompts or model output.
 
 `determinize report` performs read-only analysis and writes an inspectable report plus its canonical opportunity data under `workspace/determinization/`. Use a recorded `--response-file` for a credential-free deterministic run, or run through Varlock for a direct Anthropic model call. The analysis only suggests unverified deterministic assets: it does not propose, verify, apply, or adopt them, and it never modifies the selected skill, external context, or repository-owned asset catalog.
 

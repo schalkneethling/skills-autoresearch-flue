@@ -4,7 +4,7 @@ Use this workflow to answer a product question before investing in skill authori
 
 > Can this producer model already perform the domain task well enough without a skill?
 
-The harness can do this today because generated baseline runs mount no target skill. The producer receives the role, eval case, input files, reference files, and rubric context, but no `/skill` files.
+The harness can do this today because generated baseline runs mount no target skill. The producer receives its role, the eval's task (`id`, `eval_type`, `title`, and `input`), input files, and reference files, but no `/skill` files. It does not see the rubric, `expectations`, or `scoring_dimensions`; those go to the judge only.
 
 ## When To Use This
 
@@ -37,10 +37,14 @@ my-autoresearch-project/
     ...
   reference/
     ...
+  roles/
+    ...
   seed-skill/
     SKILL.md
   workspace/
 ```
+
+`roles/` holds one Markdown file per role label named in `config.json`; the harness refuses to run without them.
 
 The `seed-skill/` directory can exist even though the baseline will not mount it. The seed skill becomes relevant only if you continue into research.
 
@@ -52,7 +56,7 @@ From the root of this harness checkout, run:
 varlock run -- pnpm run autoresearch -- baseline --project path/to/my-autoresearch-project
 ```
 
-Omit `withBaseline` so the harness generates a fresh model-backed baseline. Use `runResearch:false` so the run stops after baseline generation and aggregation.
+The `baseline` command generates a fresh model-backed baseline and stops after aggregation, before any research.
 
 Expected events include:
 
@@ -109,7 +113,7 @@ baseline-target-score-reached
 
 and does not create `workspace/iterations/1`.
 
-If the baseline score is below `target_score`, this same command does not stop early: it proceeds into model-backed research, requires a valid `origin_skill`, and can incur researcher, producer, and judge calls. Use it only when that fallback behavior is intended.
+If the baseline score is below `target_score`, this same command does not stop early: it proceeds into model-backed research and can incur researcher, producer, and judge calls. Use it only when that fallback behavior is intended. In both cases `research` checks the seed skill before it reads the baseline, so it fails without a valid `origin_skill` or `--seed-skill` even when the baseline passes.
 
 ## Seed-As-Reference Research
 

@@ -80,10 +80,11 @@ For a multi-skill project, keep the same root concepts but colocate the candidat
 ```text
 skills-autoresearch-security/
   config.json
-  program.md
   evals/
     eval-cases.json
     rubric.md
+  roles/
+    ...
   reference/
     ...
   skills/
@@ -144,17 +145,17 @@ The important parts are not the exact directory names for every project, but tha
 }
 ```
 
-Important fields:
+Important fields. `skill_name`, `topic_group`, `target_score`, `max_iterations`, `max_concurrency`, `roles`, and at least one `tracks[]` entry are required; everything else is optional. The only supported model `provider` is `anthropic`.
 
 - `origin_skill`: default path to the seed skill directory, relative to the project root unless absolute.
 - `research_start`: optional. Use `"seed"` or omit it for the standard workflow; use `"empty"` when the first research iteration should start from an empty candidate skill.
 - `guidance_skill`: optional path to a skill used only as seed/reference guidance, relative to the project root unless absolute. Use this when the candidate should start from `origin_skill`, but the researcher should consult a different reference skill; or when `research_start` is `"empty"` and the guidance source should be different from `origin_skill`. When `research_start` is `"empty"` and `guidance_skill` is omitted, the harness uses `origin_skill` as the guidance skill.
-- `target_score`: normalized score required to stop early.
-- `max_iterations`: maximum candidate-improvement attempts.
-- `max_concurrency`: maximum eval cases to run at the same time. This changes parallelism, not the total number of planned calls.
+- `target_score`: normalized score required to stop early, a number from 0 to 1.
+- `max_iterations`: maximum candidate-improvement attempts, an integer of at least 1.
+- `max_concurrency`: maximum eval cases to run at the same time, an integer of at least 1. This changes parallelism, not the total number of planned calls.
 - `runs_per_eval`: optional, an integer from 1 to 20, default 1. How many times the baseline, each research iteration and each `evaluate` run produce and judge every eval. Scores are then compared by their mean. See [Scoring Noise](#scoring-noise).
 - `noise_margin`: optional, a number from 0 to 1, default 0. How far apart two scores must be before the harness treats the difference as real. See [Scoring Noise](#scoring-noise).
-- `budget_usd`: optional observed-cost cap. The harness stops before starting more model calls once observed cost reaches this amount. A run refuses to start when it cannot price a model it would call; see [Cost Preview And Budget](#cost-preview-and-budget).
+- `budget_usd`: optional observed-cost cap, a number of at least 0. The harness stops before starting more model calls once observed cost reaches this amount. A run refuses to start when it cannot price a model it would call; see [Cost Preview And Budget](#cost-preview-and-budget).
 - `model_limits`: optional limits for the direct Anthropic client (`--model-client anthropic`). `max_output_tokens` (default 4096) is the most output tokens one response may use; `request_timeout_seconds` (default 60, at most 2147483) is how long one request may take. Raise both when a producer writes large files: a response that hits the token limit stops the run with an error that names this field. Flue runs ignore `model_limits`, because Flue takes each model's output limit from its own model registry.
 - `verifier`: optional deterministic check that runs on every eval's producer output and can cap its score. See [Verifier](#verifier).
 - `models.producer`: model that produces eval outputs. The default config uses a cheaper/smaller model here.
@@ -191,7 +192,7 @@ varlock run -- node packages/skills-autoresearch/dist/bin/skills-autoresearch.js
   --model-client anthropic
 ```
 
-Without `--skill`, the command selects the highest-scoring iteration with a valid `skill/SKILL.md`, breaking equal scores by the lower iteration number. It skips any iteration in which an eval scored below its baseline `total_score`, which is the same rule the research run uses for its best skill. If no iteration qualifies, it uses the configured `origin_skill`. Pass `--skill <dir>` to select a skill explicitly.
+Without `--skill`, the command selects the same iteration the research run reports as its best skill, among iterations with a valid `skill/SKILL.md`. With the default settings that is the highest-scoring iteration in which no eval scored below its baseline `total_score`, with equal scores going to the lower iteration number. With `noise_margin` above 0 or `runs_per_eval` above 1, the [Scoring Noise](#scoring-noise) rules apply instead, so a later iteration replaces an earlier one only when it is ahead by more than the margin or it reaches `target_score`, and an iteration that is missing one of its repeat runs is skipped. If no iteration qualifies, it uses the configured `origin_skill`, or `seed-skill` when `origin_skill` is not set. Pass `--skill <dir>` to select a skill explicitly.
 
 The source manifest fingerprints the selected skill, eval definitions, project `input/`, reference context, and the applicable baseline or iteration task, input, output, scores, and summary. These inputs are included in the analyzer context so a changed task fixture makes an existing report stale.
 
@@ -248,13 +249,17 @@ Set `budget_usd` in `config.json` to cap observed spend for repeated runs, or pa
 varlock run -- pnpm run autoresearch -- research --project path/to/my-autoresearch-project --budget-usd 0.5
 ```
 
-The cap is based on observed provider usage. Flue 2 agents attach final usage and model-registry-derived cost through response-finish metadata, which feeds the current autoresearch and determinization accounting. Direct Anthropic runs can also include token usage and a narrow known-price estimate for the committed Claude 4.5/4.6 Haiku and Sonnet configs. A cap only works when every call records a cost, so the harness refuses a capped run that could not. With the direct Anthropic client, a run with a budget fails before its first model call when the producer, judge, or researcher model has no entry in the harness pricing table (`packages/skills-autoresearch/src/pricing.ts`); the error names the role and model. With Flue, the harness cannot know in advance whether Flue's registry prices a model, so the run stops after the first call for which Flue reports token usage but no cost. In both cases, remove the budget to run uncapped. Treat any dollar value as a guardrail, not an invoice: provider pricing, long-context pricing, regional routing, caching, batch discounts, and account-specific terms can change the actual bill.
+The cap is based on observed provider usage. Flue 2 agents attach final usage and model-registry-derived cost through response-finish metadata, which feeds the current autoresearch and determinization accounting. Direct Anthropic runs can also include token usage and a narrow known-price estimate for the models in the harness pricing table: `claude-haiku-4-5` and the Claude Sonnet 4 family (`claude-sonnet-4`, `claude-sonnet-4-5`, `claude-sonnet-4-6`). A cap only works when every call records a cost, so the harness refuses a capped run that could not. With the direct Anthropic client, a run with a budget fails before its first model call when the producer, judge, or researcher model has no entry in the harness pricing table (`packages/skills-autoresearch/src/pricing.ts`); the error names the role and model. With Flue, the harness cannot know in advance whether Flue's registry prices a model, so the run stops after the first call for which Flue reports token usage but no cost. In both cases, remove the budget to run uncapped. Treat any dollar value as a guardrail, not an invoice: provider pricing, long-context pricing, regional routing, caching, batch discounts, and account-specific terms can change the actual bill.
 
-Each successful run writes:
+Each successful `baseline`, `smoke`, or `research` run writes:
 
 ```text
 workspace/cost-summary.json
 ```
+
+`evaluate` writes `workspace/evaluations/<label>/cost-summary.json` instead, and `determinize` writes no cost summary.
+
+A budget reached between phases ends the run normally with a `budget-reached` event. A budget reached while evals are still being produced or judged ends the run with the error `Model budget reached: ...`.
 
 That file includes planned calls, observed calls by role, token usage when available, and observed estimated cost when known.
 
@@ -262,7 +267,7 @@ That file includes planned calls, observed calls by role, token usage when avail
 
 `origin_skill` is the `config.json` field for the default seed skill. Normal runs use it automatically.
 
-Use `--seed-skill <dir>` to override `origin_skill` for one invocation. Overrides resolve relative to the shell working directory unless absolute.
+Use `--seed-skill <dir>` to override `origin_skill` for one invocation, and `--guidance-skill <dir>` to override `guidance_skill`. `--session <name>` replaces the session name the command derives, which appears in the run-log file name. Overrides resolve relative to the shell working directory unless absolute.
 
 For example, this config default improves the audit skill:
 
@@ -310,7 +315,7 @@ With this shape:
 - Baseline generation still runs with no mounted skill.
 - If the baseline reaches `target_score`, research stops before creating an iteration.
 - If research runs, iteration 1 starts from `workspace/empty-skill`.
-- The researcher sees only an index of the seed skill: each file's path followed by up to eight of its Markdown headings. It does not see a file's contents until it asks for them: when the researcher returns a guidance entry with action `requested` and source `seed-reference/<path>`, the next iteration's prompt includes that file in full. Until then it writes the candidate skill itself and uses the index as an outline of what the seed covers. The harness never changes the seed skill.
+- The researcher sees only an index of the seed skill: each file's path followed by up to eight of its Markdown headings. It does not see a file's contents until it asks for them: when the researcher returns a guidance entry with action `requested` and source `seed-reference/<path>`, the next iteration's prompt includes that file, cut off after 80,000 characters. Until then it writes the candidate skill itself and uses the index as an outline of what the seed covers. The harness never changes the seed skill.
 - Later iterations continue from the previous candidate skill, not from the seed skill.
 
 Model-backed research writes `workspace/guidance-ledger.json` when the researcher reports seed/reference guidance decisions. Research prompts include the guidance ledger, that index of seed paths and headings, and the full contents of every seed file the ledger marks as `requested`. This keeps seed-as-reference runs closer to progressive disclosure instead of encouraging wholesale reconstruction of the reference skill.
@@ -424,7 +429,7 @@ The researcher does not have to put every improvement in `SKILL.md`. Each change
 
 This placement makes the candidate ready for skill-native progressive disclosure when it is adopted by an agent that can load or execute bundled resources on demand. Avoid duplicating the same material in `SKILL.md` and a bundled resource, and make every resource discoverable from `SKILL.md` with a short instruction explaining when to use it.
 
-The current alpha eval path still serializes all text candidate-skill files into the producer prompt so direct model clients and Flue agents see the same deterministic context. The one exception is what the harness itself writes into the skill root: `RESEARCH.md` and the research transcripts describe score gaps, so they are left out of the producer workspace. A skill that ships its own root-level `RESEARCH.md` should rename it, because the producer will not see it. Resource placement therefore improves candidate organization and portability today, but it does not yet reduce producer prompt size or execute candidate scripts. Script execution and lazy resource loading are separate future runtime capabilities.
+The current alpha eval path still serializes the text candidate-skill files into the producer prompt so direct model clients and Flue agents see the same deterministic context. Prompts have size limits: a file over 80,000 characters is cut off with a marker, and once a set of files reaches 240,000 characters the remaining files are left out with a notice. The one exception is what the harness itself writes into the skill root: `RESEARCH.md` and the research transcripts describe score gaps, so they are left out of the producer workspace. A skill that ships its own root-level `RESEARCH.md` should rename it, because the producer will not see it. Resource placement therefore improves candidate organization and portability today, but it does not yet reduce producer prompt size or execute candidate scripts. Script execution and lazy resource loading are separate future runtime capabilities.
 
 Changed JavaScript, TypeScript, shell, and Python files under `scripts/` receive a focused syntax check after the researcher patch is applied. `RESEARCH.md` records the validator and whether validation passed or failed. Validator executables are fixed by the harness, and candidate paths are passed as literal arguments without a shell. For another script type, or when a validator executable is unavailable, it records an explicit skipped result. These checks validate syntax, not full behavior; producer evals remain responsible for demonstrating that the candidate works.
 
@@ -448,7 +453,7 @@ A judge is a model, so it can be talked into a good score by output that is wron
 - `timeout_seconds`: optional, default 60. When the time is up the harness stops the verifier with `SIGKILL`, which the command cannot catch, and records a failed verdict.
 - `failed_score_cap`: optional, default 0. A fraction of the eval's `max_score`. A failed verdict lowers `total_score` to at most this fraction; it never raises a score.
 
-The verifier runs once per eval, after the judge has scored the output, in `baseline`, `evaluate` and `research` runs. The harness gives it three environment variables:
+The verifier runs once per eval (once per eval in every run when `runs_per_eval` is above 1), after the judge has scored the output, in `baseline`, `evaluate` and `research` runs. The harness gives it three environment variables:
 
 | Variable                    | Value                                                                                   |
 | --------------------------- | --------------------------------------------------------------------------------------- |
@@ -478,7 +483,7 @@ The verdict is written beside the eval's output as `verifier-result.json`, with 
 
 The dimensions and `judge_total_score` keep what the judge decided; `total_score` is what counts toward aggregates, the target score and regression checks. The judge transcript keeps the judge's uncapped score. The judge never sees the verdict, and the researcher is told which evals failed verification and why, so write failure messages to stderr that explain what to fix.
 
-`--resume` reuses a persisted verdict when its command and output-file hashes still match, and checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is not verified; generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
+`--resume` reuses a persisted verdict only when its command and output-file hashes still match; a verdict that does not match stops the run with an `Invalid verifier result` error, it is not run again. Resume also checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is not verified; generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
 
 ## Baseline
 
@@ -559,7 +564,7 @@ This should return events ending with `research-loop-ready`.
 
 ## Terminal Output And Run Logs
 
-The supported `autoresearch` wrapper keeps terminal output concise by default. It shows run identity, phase and eval progress, tool starts/completions, scores, stop conditions, errors, and artifact paths, while suppressing streamed reasoning, full prompts, model completions, and generated file contents.
+The supported `autoresearch` wrapper keeps terminal output concise by default. It shows run identity, phase and eval progress, scores, stop conditions, errors, and artifact paths, while suppressing streamed reasoning, full prompts, model completions, and generated file contents.
 
 By default, each invocation creates an append-only NDJSON log under:
 
@@ -567,7 +572,7 @@ By default, each invocation creates an append-only NDJSON log under:
 <projectRoot>/workspace/run-logs/<timestamp>-<sessionId>-<id>.ndjson
 ```
 
-When run-log writing is enabled, the log path is printed when the run starts and returned as `runLogPath`. The log captures application events, the structured result, and errors through success or failure. It intentionally does not persist Flue `turn_request` events because those contain full prompts and tools. Phase-specific structured transcripts remain the canonical model audit artifacts.
+When run-log writing is enabled, the log path is printed when the run starts and returned as `runLogPath`. The log captures application events, the structured result, and errors through success or failure. It holds application events only; the harness never writes prompts, model completions, or tool calls to it. Phase-specific structured transcripts remain the canonical model audit artifacts.
 
 Print debug application events and the structured result when debugging:
 
@@ -595,7 +600,7 @@ The `smoke` and `research` commands expect an imported baseline. If your project
 varlock run -- pnpm run autoresearch -- baseline --project path/to/my-autoresearch-project
 ```
 
-The baseline runs every eval with no skill mounted, scores each output with the judge, and stops before research. It makes one producer call and one judge call per eval. Add `--budget-usd <amount>` to cap observed spend.
+The baseline runs every eval with no skill mounted, scores each output with the judge, and stops before research. It makes one producer call and one judge call per eval, multiplied by `runs_per_eval`. Add `--budget-usd <amount>` to cap observed spend.
 
 The command refuses to start when `workspace/baseline/` already holds score files or eval output directories, because baseline artifacts are never overwritten. To replace a baseline, move or remove that directory first. To continue a baseline that was interrupted, add `--resume`:
 
@@ -662,14 +667,15 @@ varlock run -- pnpm run autoresearch -- research \
   --seed-skill path/to/skills-autoresearch-security/skills/security-audit
 ```
 
-The run first checks that the seed skill and the guidance skill exist, so a wrong path stops the run before any model call. It then scores the baseline. If the baseline aggregate `normalizedScore` is already greater than or equal to `target_score`, the harness emits `baseline-target-score-reached` and stops before creating `workspace/iterations/1` or calling the researcher. To intentionally run improvements anyway, add `--force-research`.
+The run first checks that the seed skill and the guidance skill exist, so a wrong path stops the run before any model call. It then imports the baseline from `workspace/baseline/` without calling a model. If the baseline aggregate `normalizedScore` is already greater than or equal to `target_score`, the harness emits `baseline-target-score-reached` and stops before creating `workspace/iterations/1` or calling the researcher. To intentionally run improvements anyway, add `--force-research`.
 
 When research proceeds, the run stops when either:
 
-- `target_score` is reached without any eval case regressing below its baseline `total_score`, or
-- `max_iterations` is exhausted.
+- `target_score` is reached without any eval case regressing below its baseline `total_score`,
+- `max_iterations` is exhausted, or
+- observed cost reaches the budget.
 
-The run reports the highest-scoring iteration as the best skill, counting only iterations in which no eval scored below its baseline `total_score`. When every iteration regressed at least one eval, the run reports no best skill and its final score is the baseline score. Each iteration's regressions are listed in the run result.
+The run reports the highest-scoring iteration as the best skill, counting only iterations in which no eval scored below its baseline `total_score`. These are the rules for the default settings; `noise_margin` and `runs_per_eval` change them as [Scoring Noise](#scoring-noise) describes. When every iteration regressed at least one eval, the run reports no best skill and its final score is the baseline score. Each iteration's regressions are listed in the run result.
 
 Those rules describe the defaults, where each eval runs once and any difference counts. [Scoring Noise](#scoring-noise) describes how `runs_per_eval` and `noise_margin` change them.
 
@@ -735,7 +741,7 @@ Things to know:
 - The researcher reads the judge feedback of run 1 only, and its prompt lists every eval whose run 1 score fell below the baseline's run 1 score, even when the means show no regression. The aggregate it is given holds the means and the `repeat_runs` block.
 - `--resume` recovers each run separately, so an interrupted run 3 does not repeat runs 1 and 2.
 - `--with-baseline` requires the baseline to hold exactly as many runs as `runs_per_eval`. After changing the setting, generate a new baseline.
-- File-backed scores (`--score-dir`) are read once per call for each eval, so with repeat runs `<eval-id>-<n>.json` is the eval's nth run across the whole command, not its nth phase.
+- File-backed scores (`--score-dir`) are read once per call for each eval, so with repeat runs the number in `<eval-id>-<n>.json` counts the eval's runs across the whole command, starting at 0, not its phases.
 - Changing either setting changes `config.json`, so `--resume` refuses to continue a run that started with other values. See [Run manifest](#run-manifest).
 - No eval may have the id `repeat-runs`.
 
@@ -823,7 +829,7 @@ varlock run -- pnpm run autoresearch -- research --project path/to/my-autoresear
 
 Cleanup removes `workspace/iterations`, `workspace/resume-backups`, and `workspace/guidance-ledger.json` as a true clean slate for research. It deliberately preserves `workspace/baseline`, configuration, evals, inputs, references, and skills. The conservative exclusive-create behavior remains the default when `withCleanup` is omitted. Do not combine cleanup with resume: cleanup discards the artifacts that resume needs.
 
-If the harness generated the baseline and you also intend to replace it, remove `workspace/baseline` separately before the run.
+If the harness generated the baseline and you also intend to replace it, remove `workspace/baseline` separately and generate a new one with the `baseline` command before the `research` run, because `research` fails when no baseline exists.
 
 Keep committed fixtures baseline-only unless you intentionally want to preserve a specific alpha run artifact.
 

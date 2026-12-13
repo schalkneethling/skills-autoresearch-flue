@@ -39,6 +39,8 @@ project-root/
     ...
   reference/
     ...
+  roles/
+    <role-label>.md
   seed-skill/
     SKILL.md
   workspace/
@@ -51,7 +53,6 @@ For a multi-skill project, keep shared config/evals/reference at the root and pu
 ```text
 project-root/
   config.json
-  program.md
   evals/
     eval-cases.json
     rubric.md
@@ -59,6 +60,8 @@ project-root/
     ...
   reference/
     ...
+  roles/
+    <role-label>.md
   skills/
     skill-one/
       SKILL.md
@@ -69,14 +72,16 @@ project-root/
       ...
 ```
 
-The current alpha harness improves one seed skill per run. For multi-skill projects, run once per target skill and pass `seedSkillDir` in the Flue payload.
+The current alpha harness improves one seed skill per run. For multi-skill projects, run once per target skill and pass `--seed-skill <dir>`.
+
+`roles/` holds one Markdown file per role label named in `config.json`. The harness refuses to run without them; see the notes under `config.json` below.
 
 ## Skill Gate
 
 When scaffolding a new project:
 
 1. Create the directories shown above.
-2. Write a minimal valid seed `SKILL.md`. It must include YAML frontmatter with `name` and `description`, plus enough body guidance for a producer agent to attempt the target task.
+2. Write a minimal valid seed `SKILL.md`. Include YAML frontmatter with `name` and `description`, which the Agent Skills format expects although the harness does not check it, plus enough body guidance for a producer agent to attempt the target task.
 3. Add one or two small eval cases with concrete inputs and expectations.
 4. Add a direct rubric that describes high-quality output.
 5. Decide whether to import an existing baseline or generate one as the first harness run before model-backed research.
@@ -164,7 +169,7 @@ Notes:
 - `models.judge` scores producer outputs.
 - `models.researcher` patches the skill.
 - `tracks[].eval_type` must match the eval cases.
-- `tracks[].role`, `roles.judge`, and `roles.skill_builder` are role labels. Each label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the autoresearch project root, for example `roles/eval-judge.md`. The harness refuses to run when one is missing, and adds each file's Markdown body (without YAML front matter) to that role's prompt. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point.
+- `tracks[].role`, `roles.judge`, and `roles.skill_builder` are role labels. Each label needs a Markdown file with the same name in `roles/` or `.flue/roles/` under the autoresearch project root, for example `roles/eval-judge.md`. The harness refuses to run when one is missing, and adds each file's Markdown body (without YAML front matter) to that role's prompt. Copy the three files from `fixtures/projects/release-notes-alpha/roles/` as a starting point. The harness ignores the `model:` line in their front matter; each role's model comes from `models` in `config.json`.
 
 ## Write Eval Cases
 
@@ -292,10 +297,10 @@ pnpm run build
 Run a baseline smoke without model calls:
 
 ```bash
-pnpm run flue:run -- --payload '{"projectRoot":"path/to/project-root","withBaseline":true,"runResearch":false,"sessionId":"my-smoke"}'
+pnpm run autoresearch -- smoke --project path/to/project-root
 ```
 
-Expected smoke events should end with `research-loop-ready`.
+A successful smoke run ends with a line like `Run complete: score 0.600; iterations 0; model calls 0`. Add `--verbose` to also print the structured result, whose event list ends with `research-loop-ready`.
 
 To generate the initial baseline with the harness instead of importing one, validate credentials first:
 
@@ -316,12 +321,22 @@ Expected generated-baseline events include `baseline-started` and `baseline-gene
 For model-backed research after a baseline exists, run:
 
 ```bash
-varlock run -- pnpm run flue:run -- --payload '{"projectRoot":"path/to/project-root","withBaseline":true,"runResearch":true,"seedSkillDir":"path/to/project-root/seed-skill","sessionId":"my-research"}'
+varlock run -- pnpm run autoresearch -- research --project path/to/project-root
 ```
 
-The wrapper keeps terminal output compact and writes the complete process stream under `workspace/run-logs/`. Add `--verbose` before `--payload` for full terminal detail, or `--no-run-log` only when the user explicitly opts out of the audit log. Never commit run logs; they may contain prompts, model output, tool arguments, and generated content.
+`research` imports `workspace/baseline/`, so generate or hand-author the baseline first. It uses `origin_skill` from `config.json` as the seed skill.
 
-For a multi-skill project, point `seedSkillDir` at the specific skill directory for this run, for example `path/to/project-root/skills/security-audit`.
+The wrapper keeps terminal output compact and writes application events, the result, and errors under `workspace/run-logs/`. Add `--verbose` for debug events and the structured result, or `--no-run-log` only when the user explicitly opts out of the audit log. Run logs hold no prompts or model output, but they do hold project paths, results, and errors, so never commit them.
+
+For a multi-skill project, add `--seed-skill <dir>` with the specific skill directory for this run, for example `--seed-skill path/to/project-root/skills/security-audit`.
+
+To score one skill unchanged, with no researcher, run `evaluate`. It scores `origin_skill`, or the directory given with `--skill <dir>`, into `workspace/evaluations/<label>/`:
+
+```bash
+varlock run -- pnpm run autoresearch -- evaluate --project path/to/project-root
+```
+
+`docs/using-the-harness.md` in the harness checkout documents every command (`baseline`, `evaluate`, `smoke`, `research`, `determinize`), every flag, and the optional config fields this skill does not cover: `runs_per_eval` and `noise_margin` (repeat each eval and compare means, for noisy scores), `budget_usd`, `verifier`, `research_start`, `guidance_skill`, and `model_limits`. Read it before adding any of them.
 
 ## Final Validation Gate
 
@@ -334,27 +349,28 @@ Before reporting success, perform this validation and fix any failures.
    - `evals/rubric.md`
    - `input/`
    - `reference/`
+   - one Markdown file in `roles/` or `.flue/roles/` for each role label in `config.json`
    - `seed-skill/SKILL.md` for single-skill projects, or the selected `skills/<name>/SKILL.md` for multi-skill projects
 3. Validate `config.json` against the harness fields:
    - `skill_name`, `topic_group`, `target_score`, `max_iterations`, `max_concurrency`, `roles`, and at least one `tracks[]` entry are present.
    - Every `tracks[].eval_type` is used by at least one eval case.
-   - `origin_skill` points to an existing skill directory unless the run will always pass `seedSkillDir`.
+   - `origin_skill` points to an existing skill directory unless the run will always pass `--seed-skill`.
 4. Validate `evals/eval-cases.json`:
    - The top-level object has an `evals` array.
    - Every eval has `id`, `eval_type`, `title`, and at least one `scoring_dimensions[]` entry.
-   - Every `input.file` path resolves under `input/`.
+   - Every path in an eval's optional `input_files` array is a regular file under `input/`. The harness checks only this field; `input` is free-form task data that it passes to the producer unchecked.
    - Every eval's `eval_type` has a matching track in `config.json`.
 5. Validate `evals/rubric.md`:
    - It references `scoring_dimensions`, not `focus_dimensions`.
    - It does not include legacy output examples using `scores`, `composite_score`, `expectations_met`, `expectations_missed`, or `additional_observations`.
    - Any output-shape example matches `EvalScore`: `eval_id`, `eval_type`, `track_id`, `total_score`, `max_score`, `dimensions`, and `summary`.
 6. Validate the seed skill:
-   - `SKILL.md` has YAML frontmatter with `name` and `description`.
+   - `SKILL.md` has YAML frontmatter with `name` and `description` (an Agent Skills convention; the harness does not check it).
    - The body gives enough task guidance for the producer to attempt the evals.
    - Supporting references are colocated with the skill or under project `reference/` and are mentioned where useful.
 7. Validate baseline readiness:
-   - If `workspace/baseline/` exists, confirm it has `summary.json`, at least one `scores-*.json`, and one directory per eval id with `task.md`, `input/`, and `output/`.
-   - If `workspace/baseline/` does not exist, the next recommended command must be the generated-baseline command without `withBaseline` and with `runResearch:false`.
+   - If `workspace/baseline/` exists, confirm it has `summary.json`, score files that together hold a score for every eval id, and one directory per eval id. A hand-assembled eval directory must hold `task.md`, `input/`, and `output/`. An eval directory the `baseline` command generated holds a producer transcript and the producer's files instead, and is valid without those three.
+   - If `workspace/baseline/` does not exist, the next recommended command must be the `baseline` command.
 8. Run a schema/path validation command if the harness checkout is available. A direct Node check is enough; do not rely only on visual inspection.
 
 ## Inspect Results
@@ -383,10 +399,10 @@ Check that:
 
 ## Reruns
 
-Iteration artifacts are created with exclusive writes. To rerun from a clean research slate, use `--with-cleanup` with the standalone CLI or `"withCleanup":true` in the Flue payload.
+Iteration artifacts are created with exclusive writes. To rerun from a clean research slate, add `--with-cleanup`:
 
 ```bash
-pnpm exec skills-autoresearch --project path/to/project-root --with-baseline --research --with-cleanup --score-dir path/to/scores
+varlock run -- pnpm run autoresearch -- research --project path/to/project-root --with-cleanup
 ```
 
-Cleanup removes generated iterations, resume backups, and the guidance ledger. It preserves baseline artifacts and cannot be combined with resume.
+Cleanup removes generated iterations, resume backups, and the guidance ledger. It preserves baseline artifacts. Do not combine it with `--resume`: the harness accepts both, but cleanup deletes the artifacts that resume needs.
