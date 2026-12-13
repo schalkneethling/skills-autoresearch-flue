@@ -44,7 +44,7 @@ const EXPECTED_BIN = Object.freeze({
 });
 const EXPECTED_DEPENDENCIES = Object.freeze({
   "@flue/runtime": "2.3.1",
-  valibot: "^1.4.2"
+  valibot: "^1.6.0"
 });
 const EXPECTED_FILE_ALLOWLIST = Object.freeze([
   "dist",

@@ -27,21 +27,21 @@
     "env:check": "varlock load"
   },
   "devDependencies": {
-    "@ast-grep/cli": "0.45.1",
+    "@ast-grep/cli": "0.51.3",
     "@earendil-works/pi-ai": "1.10.0",
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.2.0",
-    "@varlock/1password-plugin": "^2.0.3",
-    "eslint": "^10.8.1",
-    "knip": "^6.32.2",
-    "prettier": "^3.9.6",
-    "publint": "0.3.24",
+    "@types/node": "^26.6.12",
+    "@varlock/1password-plugin": "^2.0.7",
+    "eslint": "^10.16.0",
+    "knip": "^6.55.0",
+    "prettier": "^3.10.2",
+    "publint": "0.3.25",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.67.0",
-    "valibot": "^1.4.2",
-    "varlock": "^1.16.1",
-    "vitest": "^5.0.0",
-    "wrangler": "^4.123.0"
+    "typescript-eslint": "^8.75.0",
+    "valibot": "^1.6.0",
+    "varlock": "^1.26.0",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
   },
   "engines": {
     "node": ">=24"

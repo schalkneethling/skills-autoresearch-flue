@@ -11,12 +11,12 @@
   "dependencies": {
     "@earendil-works/pi-ai": "1.10.0",
     "@flue/runtime": "2.3.1",
-    "valibot": "1.4.2"
+    "valibot": "1.6.0"
   },
   "devDependencies": {
-    "@types/node": "26.2.0",
+    "@types/node": "26.6.12",
     "typescript": "6.0.3",
-    "vitest": "5.0.0"
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=24"
