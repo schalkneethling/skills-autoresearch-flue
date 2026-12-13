@@ -95,7 +95,7 @@ test("the package manifest defines the CLI-only publication contract", async () 
 
   expect(manifest.dependencies).toEqual({
     "@flue/runtime": "2.3.1",
-    valibot: "^1.4.2"
+    valibot: "^1.6.0"
   });
   expect(manifest.files).toEqual(["dist", "catalog/deterministic-assets", "README.md", "CHANGELOG.md", "LICENSE"]);
 });

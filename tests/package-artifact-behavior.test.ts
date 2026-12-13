@@ -36,7 +36,7 @@ const manifest = {
   },
   dependencies: {
     "@flue/runtime": "2.3.1",
-    valibot: "^1.4.2"
+    valibot: "^1.6.0"
   }
 };
 
@@ -102,7 +102,7 @@ test("packed validation compares manifest identity and the complete allowlisted 
   expect(() =>
     validatePackedContract({
       sourceManifest: manifest,
-      packedManifest: { ...manifest, dependencies: { valibot: "^1.4.2" } },
+      packedManifest: { ...manifest, dependencies: { valibot: "^1.6.0" } },
       archiveFiles: expectedFiles,
       expectedFiles
     })
