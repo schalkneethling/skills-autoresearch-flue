@@ -15,7 +15,7 @@ Keep this file short. Use it as orientation before reading deeper docs.
 ## Current Shape
 
 - Language/runtime: TypeScript ESM, Node `>=24`, pnpm.
-- Flue 2.0.3 is the production harness runtime, owned directly by the application CLI.
+- Flue 2.3.1 is the production harness runtime, owned directly by the application CLI.
 - Models are split by responsibility:
   - Researcher improves the candidate skill.
   - Producer runs the target skill and writes eval outputs.

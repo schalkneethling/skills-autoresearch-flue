@@ -1,7 +1,7 @@
 # Flue 2 role-boundary compatibility gate
 
 This isolated, credential-free fixture tests one compatibility question against
-the exact public Flue 2.0.3 API: can producer and judge responsibilities remain
+the exact public Flue 2.3.1 API: can producer and judge responsibilities remain
 separate, addressable agent roles in one Node runtime?
 
 ## Verified contract
@@ -45,8 +45,8 @@ keeping the compatibility evidence reproducible with the rest of the workspace.
 
 ## Pins
 
-- `@flue/runtime`: `2.0.3`
-- `@earendil-works/pi-ai`: `0.83.0`
+- `@flue/runtime`: `2.3.1`
+- `@earendil-works/pi-ai`: `1.10.0`
 
 The fixture intentionally does not depend on `@flue/cli`; the executable
 evidence uses the role-boundary runtime APIs directly.

@@ -107,7 +107,12 @@ function recordFlueCall(
   request: { phase?: string; model: ModelConfig },
   result: Pick<FlueRoleResult<unknown>, "usage" | "costUsd">
 ): void {
-  const tokens = (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0);
+  // Prompt tokens arrive as cache writes or cache reads when the provider caches the prompt, so count those too.
+  const tokens =
+    (result.usage.inputTokens ?? 0) +
+    (result.usage.outputTokens ?? 0) +
+    (result.usage.cacheCreationInputTokens ?? 0) +
+    (result.usage.cacheReadInputTokens ?? 0);
   if (tracker?.budgetUsd !== undefined && result.costUsd === 0 && tokens > 0) {
     // Flue prices calls from its model registry. A zero cost for real usage means the budget can never be reached.
     throw new Error(
