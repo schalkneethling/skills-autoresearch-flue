@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignoreFiles": ["fixtures/**/*.{js,jsx}", "scripts/package-artifact.d.mts"],
-  "ignoreDependencies": ["wrangler"],
   "ignoreExportsUsedInFile": true,
   "workspaces": {
     ".": {
