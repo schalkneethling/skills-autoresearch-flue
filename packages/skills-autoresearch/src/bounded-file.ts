@@ -1,11 +1,9 @@
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
-
-type FileMetadata = Awaited<ReturnType<FileHandle["stat"]>>;
 
 export async function readBoundedFileHandle(
   handle: Pick<FileHandle, "read" | "stat">,
-  openedMetadata: FileMetadata,
+  openedMetadata: Stats,
   limit: number,
   errors: { changed: () => Error; oversized: () => Error }
 ): Promise<Buffer> {

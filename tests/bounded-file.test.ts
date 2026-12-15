@@ -1,10 +1,9 @@
+import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { readBoundedFileHandle } from "../packages/skills-autoresearch/src/bounded-file.js";
 
-type FileMetadata = Awaited<ReturnType<FileHandle["stat"]>>;
-
-function metadata(size: number): FileMetadata {
-  return { dev: 1, ino: 2, size, isFile: () => true } as FileMetadata;
+function metadata(size: number): Stats {
+  return { dev: 1, ino: 2, size, isFile: () => true } as Stats;
 }
 
 test("bounded descriptor reads accumulate short reads until EOF", async () => {
