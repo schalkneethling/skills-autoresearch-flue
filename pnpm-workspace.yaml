@@ -11,3 +11,8 @@ allowBuilds:
   protobufjs: true
   sharp: true
   workerd: true
+
+overrides:
+  # ws before 8.23.0 is affected by GHSA-37g9-w4hg-h9qr. @google/genai (via
+  # pi-ai) still allows ^8.21.0, so force the patched line until it catches up.
+  "ws@<8.23.0": "^8.23.1"
