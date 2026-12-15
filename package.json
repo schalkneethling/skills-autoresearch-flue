@@ -27,7 +27,7 @@
     "env:check": "varlock load"
   },
   "devDependencies": {
-    "@ast-grep/cli": "0.51.3",
+    "@ast-grep/cli": "0.51.4",
     "@earendil-works/pi-ai": "1.10.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.19.5",
