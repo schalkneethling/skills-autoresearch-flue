@@ -81,19 +81,6 @@ Install dependencies:
 pnpm install
 ```
 
-### Alpha warning: the committed dependency graph was broken
-
-On the checkout used for this walkthrough, the first smoke run failed because Wrangler `4.95.0` did not satisfy `@cloudflare/vite-plugin`'s `^4.98.0` peer requirement. After correcting Wrangler, execution failed again because `@flue/cli` was `0.9.2` while `@flue/runtime` was `0.10.1`.
-
-The verified fix was to align the Flue packages, declare a compatible Wrangler, and update the removed runtime type entrypoint:
-
-```bash
-pnpm add --save-dev @flue/cli@0.10.1
-pnpm add --save-dev wrangler@^4.98.0
-```
-
-The source import also changed from `@flue/runtime/client` to `@flue/runtime`. This is tracked in [issue #84](https://github.com/schalkneethling/skills-autoresearch-flue/issues/84). If that issue is closed by the time you read this, a fresh `pnpm install` should be enough.
-
 ## Tour the fixture before running it
 
 The example project lives under:
@@ -397,7 +384,6 @@ The alpha can already:
 
 | Finding from this walkthrough                                                                  | Status                                                                             |
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Clean install could not run Flue because CLI/runtime and Wrangler versions were incompatible   | [#84](https://github.com/schalkneethling/skills-autoresearch-flue/issues/84)       |
 | Normal terminal output exposes long model reasoning and generated content                      | Addressed by the quiet wrapper in #17; full output moves to `workspace/run-logs/`  |
 | Common runs require long, plumbing-heavy Flue payloads outside the convenience fixture scripts | Addressed by config-driven `smoke` and `research` commands in #12                  |
 | Reruns require manual cleanup                                                                  | [#10](https://github.com/schalkneethling/skills-autoresearch-flue/issues/10)       |
@@ -472,7 +458,6 @@ Do not publish the final tutorial until the path it recommends works from a clea
 
 Likely blockers to land or explicitly resolve before publication:
 
-- [#84](https://github.com/schalkneethling/skills-autoresearch-flue/issues/84): a clean install must produce a compatible Flue CLI/runtime/Wrangler dependency graph.
 - Verify [#12](https://github.com/schalkneethling/skills-autoresearch-flue/issues/12) against a separate external project using the short config-driven command.
 - [#55](https://github.com/schalkneethling/skills-autoresearch-flue/issues/55): failed model-backed work should resume from the latest trustworthy phase.
 - [#10](https://github.com/schalkneethling/skills-autoresearch-flue/issues/10): rerunning should not require a tutorial to recommend manual recursive deletion.
