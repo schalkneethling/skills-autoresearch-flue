@@ -11,3 +11,9 @@ updates:
       semver-patch-days: 2
       include:
         - "*"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
