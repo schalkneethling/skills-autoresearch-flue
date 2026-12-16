@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AggregateReport } from "./aggregate.js";
 import { importBaselineArtefacts } from "./baseline.js";
+import type { CalibrationReport } from "./calibration.js";
 import {
   assertBudgetIsEnforceable,
   CostSource,
@@ -19,8 +20,11 @@ import {
   beatsBaseline,
   findExtraRepeatRuns,
   findScoreRegressions,
+  noiseAdvice,
+  NoiseAdvice,
   noiseMargin,
   replacesBest,
+  suggestedNoiseMargin,
   PhaseSummary,
   repeatRunOutputRoot,
   repeatRunScoreDir,
@@ -55,7 +59,7 @@ export type RunEvent =
   | { type: "baseline-resumed"; scores: number; remaining: number }
   | {
       type: "eval-started";
-      phase: "baseline" | "iteration" | "evaluation";
+      phase: "baseline" | "iteration" | "evaluation" | "calibration";
       iteration?: number;
       /** Which run of `runs_per_eval` this is. Absent when each eval runs once. */
       run?: number;
@@ -65,7 +69,7 @@ export type RunEvent =
     }
   | {
       type: "eval-completed";
-      phase: "baseline" | "iteration" | "evaluation";
+      phase: "baseline" | "iteration" | "evaluation" | "calibration";
       iteration?: number;
       run?: number;
       evalId: string;
@@ -112,6 +116,20 @@ export type RunEvent =
   | { type: "research-loop-ready"; completedIterations: number; maxIterations: number }
   | { type: "budget-reached"; budgetUsd: number; actualCostUsd: number; completedIterations: number }
   | { type: "aggregated"; aggregate: PhaseSummary; stats: RunStats }
+  | {
+      /** The baseline ran each eval more than once, so its runs measure how far the score moves by chance. */
+      type: "baseline-noise-measured";
+      runs: number;
+      lowest: number;
+      highest: number;
+      gap: number;
+      noiseMargin: number;
+      /** The margin the measurement supports. See `suggestedNoiseMargin`. */
+      suggestedNoiseMargin: number;
+    }
+  | NoiseAdvice
+  | { type: "calibration-started"; runs: number; evals: number }
+  | { type: "calibration-completed"; calibrationDir: string; report: CalibrationReport }
   | { type: "evaluation-started"; label: string; skillDir: string; evals: number }
   | { type: "evaluation-scored"; label: string; evaluationDir: string; aggregate: PhaseSummary; stats: RunStats };
 
@@ -204,6 +222,18 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   const baseline = summarizeRuns(project.config, baselineRuns);
   const aggregate = baseline.summary;
   emit({ type: "aggregated", aggregate, stats: baseline.stats });
+  const suggestedMargin = suggestedNoiseMargin(baseline.stats);
+  if (suggestedMargin !== undefined) {
+    emit({
+      type: "baseline-noise-measured",
+      runs: baseline.stats.runs,
+      lowest: baseline.stats.overall.lowest,
+      highest: baseline.stats.overall.highest,
+      gap: baseline.stats.overall.gap,
+      noiseMargin: noiseMargin(project.config),
+      suggestedNoiseMargin: suggestedMargin
+    });
+  }
   if (!runOptions.withBaseline) {
     await persistGeneratedBaselineSummary(projectLayout(project.root).baselineDir, aggregate);
   }
@@ -244,6 +274,8 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
       iterations: []
     });
   }
+
+  for (const advice of noiseAdvice(project.config, baseline.stats)) emit(advice);
 
   const research = await runResearchIterations(
     project,

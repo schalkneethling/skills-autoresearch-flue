@@ -5,11 +5,16 @@ import { createModelCallPreview } from "../packages/skills-autoresearch/src/cost
 import { evaluateSkill } from "../packages/skills-autoresearch/src/evaluation.js";
 import { orchestrateBaseline, SkillResearcher } from "../packages/skills-autoresearch/src/orchestrator.js";
 import { loadProject } from "../packages/skills-autoresearch/src/project.js";
+import { inspectSummaryArtifact } from "../packages/skills-autoresearch/src/resume.js";
 import {
   beatsBaseline,
   computeRunStats,
   findScoreRegressions,
-  replacesBest
+  noiseAdvice,
+  replacesBest,
+  suggestedNoiseMargin,
+  summarizeRuns,
+  withoutNoiseRange
 } from "../packages/skills-autoresearch/src/repeat-runs.js";
 import { EvalAgent } from "../packages/skills-autoresearch/src/runner.js";
 import { ProjectConfigSchema, parseWithSchema } from "../packages/skills-autoresearch/src/schemas.js";
@@ -457,4 +462,163 @@ test("evaluateSkill repeats each eval and reports the mean", async () => {
   });
   expect(await readJson(join(result.evaluationDir, "summary.json"))).toEqual(result.aggregate);
   expect(result.cost.planned.calls).toMatchObject({ iteration_producer: 4, iteration_judge: 4 });
+});
+
+test("run stats record the lowest and highest overall score and the gap between them", () => {
+  const repeated = stats([{ "notes-001": 0.7 }, { "notes-001": 0.9 }, { "notes-001": 0.8 }]);
+  expect(repeated.overall.lowest).toBeCloseTo(0.7);
+  expect(repeated.overall.highest).toBeCloseTo(0.9);
+  expect(repeated.overall.gap).toBeCloseTo(0.2);
+
+  const single = stats([{ "notes-001": 0.7 }]);
+  expect(single.overall).toMatchObject({ lowest: 0.7, highest: 0.7, gap: 0 });
+});
+
+test("the suggested noise margin is the gap divided by the square root of the run count, rounded up", () => {
+  // A single run measures nothing.
+  expect(suggestedNoiseMargin(stats([{ "notes-001": 0.7 }]))).toBeUndefined();
+  // Gap 0.2 over 3 runs: 0.2 / sqrt(3) = 0.1155, rounded up to 0.116.
+  expect(suggestedNoiseMargin(stats([{ "notes-001": 0.7 }, { "notes-001": 0.9 }, { "notes-001": 0.8 }]))).toBe(0.116);
+  // Gap 0.04 over 4 runs is exactly 0.02, which must not round up to 0.021.
+  expect(
+    suggestedNoiseMargin(
+      stats([{ "notes-001": 0.5 }, { "notes-001": 0.5 }, { "notes-001": 0.5 }, { "notes-001": 0.54 }])
+    )
+  ).toBe(0.02);
+  // Identical runs measured no noise.
+  expect(suggestedNoiseMargin(stats([{ "notes-001": 0.5 }, { "notes-001": 0.5 }]))).toBe(0);
+});
+
+test("noise advice warns about unmeasured noise and about noise wider than the room left to the target", () => {
+  const single = stats([{ "notes-001": 0.5 }]);
+  expect(noiseAdvice({ target_score: 0.8 }, single)).toEqual([{ type: "scoring-noise-unmeasured" }]);
+  // A margin the author chose by hand is their decision, so it is not second-guessed.
+  expect(noiseAdvice({ target_score: 0.8, noise_margin: 0.03 }, single)).toEqual([]);
+
+  // Mean 0.75, gap 0.1, and only 0.05 left to a target of 0.8.
+  const noisy = stats([{ "notes-001": 0.7 }, { "notes-001": 0.8 }]);
+  const [advice] = noiseAdvice({ target_score: 0.8 }, noisy);
+  expect(advice).toMatchObject({ type: "scoring-noise-exceeds-headroom", baselineScore: 0.75, targetScore: 0.8 });
+  expect(advice.type === "scoring-noise-exceeds-headroom" && advice.gap).toBeCloseTo(0.1);
+  expect(advice.type === "scoring-noise-exceeds-headroom" && advice.headroom).toBeCloseTo(0.05);
+
+  // The same noise with 0.2 left to the target leaves room for a real gain.
+  expect(noiseAdvice({ target_score: 0.95 }, noisy)).toEqual([]);
+  // Runs of 0.7 and 0.9 leave exactly 0.2 to a target of 1. Floating-point error must not turn that tie into a warning.
+  expect(noiseAdvice({ target_score: 1 }, stats([{ "notes-001": 0.7 }, { "notes-001": 0.9 }]))).toEqual([]);
+  // A baseline already at the target has no room to compare the noise with.
+  expect(noiseAdvice({ target_score: 0.7 }, noisy)).toEqual([]);
+});
+
+test("a repeated baseline reports its measured noise and a suggested margin", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, runs_per_eval: 3, noise_margin: 0.01 }, twoEvals);
+  const agent = scriptedAgent({
+    baseline: { "notes-001": [0.4, 0.6, 0.8], "notes-002": [1, 1, 1] },
+    candidate: {}
+  });
+
+  const result = await orchestrateBaseline({ projectRoot: root, agent });
+
+  // Overall scores per run are 0.7, 0.8 and 0.9.
+  const summary = (await readJson(join(root, "workspace", "baseline", "summary.json"))) as {
+    repeat_runs: { overall: { lowest: number; highest: number; gap: number } };
+  };
+  expect(summary.repeat_runs.overall.lowest).toBeCloseTo(0.7);
+  expect(summary.repeat_runs.overall.highest).toBeCloseTo(0.9);
+  expect(summary.repeat_runs.overall.gap).toBeCloseTo(0.2);
+
+  const measured = result.events.find((event) => event.type === "baseline-noise-measured");
+  expect(measured && formatEvent(measured)).toEqual({
+    level: "log",
+    message:
+      "Baseline scoring noise across 3 runs: lowest 0.700, highest 0.900, gap 0.200. " +
+      "Suggested noise_margin: 0.116 (configured: 0.01)"
+  });
+});
+
+test("a single-run baseline reports no noise measurement", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, twoEvals);
+  const agent = scriptedAgent({ baseline: { "notes-001": [0.5], "notes-002": [0.5] }, candidate: {} });
+
+  const result = await orchestrateBaseline({ projectRoot: root, agent });
+
+  expect(result.events.some((event) => event.type === "baseline-noise-measured")).toBe(false);
+  // The warning belongs to research, where a chance gain would be kept. A baseline alone keeps nothing.
+  expect(result.events.some((event) => event.type === "scoring-noise-unmeasured")).toBe(false);
+});
+
+test("research warns before the first iteration when scoring noise is unmeasured", async () => {
+  const root = await tempProject();
+  await writeFixture(root, { ...syntheticConfig, max_iterations: 1, target_score: 0.99 }, twoEvals);
+  const seedSkillDir = await writeSeed(root);
+  const agent = scriptedAgent({
+    baseline: { "notes-001": [0.5], "notes-002": [0.5] },
+    candidate: { "notes-001": [0.6], "notes-002": [0.6] }
+  });
+
+  const result = await orchestrateBaseline({
+    projectRoot: root,
+    agent,
+    researcher: copyingResearcher,
+    runResearch: true,
+    seedSkillDir
+  });
+
+  const types = result.events.map((event) => event.type);
+  expect(types).toContain("scoring-noise-unmeasured");
+  expect(types.indexOf("scoring-noise-unmeasured")).toBeLessThan(types.indexOf("iteration-started"));
+  const warning = result.events.find((event) => event.type === "scoring-noise-unmeasured");
+  expect(warning && formatEvent(warning).level).toBe("warn");
+});
+
+test("research warns when the baseline's runs differ by more than the room left to the target", async () => {
+  const root = await tempProject();
+  await writeFixture(
+    root,
+    { ...syntheticConfig, runs_per_eval: 2, noise_margin: 0.03, max_iterations: 1, target_score: 0.8 },
+    twoEvals
+  );
+  const seedSkillDir = await writeSeed(root);
+  // Baseline runs score 0.7 and 0.8: a mean of 0.75 with a gap of 0.1, and 0.05 left to the target.
+  const agent = scriptedAgent({
+    baseline: { "notes-001": [0.7, 0.8], "notes-002": [0.7, 0.8] },
+    candidate: { "notes-001": [0.9, 0.9], "notes-002": [0.9, 0.9] }
+  });
+
+  const result = await orchestrateBaseline({
+    projectRoot: root,
+    agent,
+    researcher: copyingResearcher,
+    runResearch: true,
+    seedSkillDir
+  });
+
+  const warning = result.events.find((event) => event.type === "scoring-noise-exceeds-headroom");
+  expect(warning && formatEvent(warning)).toEqual({
+    level: "warn",
+    message:
+      "Baseline runs differ by 0.100, more than the 0.050 between the baseline's 0.750 and the target of 0.800. " +
+      "Reaching the target could be chance. Raise runs_per_eval or add evals"
+  });
+  expect(result.events.some((event) => event.type === "scoring-noise-unmeasured")).toBe(false);
+});
+
+test("resume accepts a repeated-run summary written before the noise range was recorded", async () => {
+  const root = await tempProject();
+  const summaryPath = join(root, "summary.json");
+  const { summary } = summarizeRuns(syntheticConfig, [[notesScore("notes-001", 0.7)], [notesScore("notes-001", 0.9)]]);
+  const older = withoutNoiseRange(summary);
+  expect(Object.keys(older.repeat_runs?.overall ?? {}).sort()).toEqual(["mean", "normalizedScores", "stddev"]);
+
+  await writeFile(summaryPath, JSON.stringify(older));
+  await expect(inspectSummaryArtifact(summaryPath, summary)).resolves.toMatchObject({ status: "complete" });
+
+  // An older summary whose scores differ is still stale.
+  const { summary: other } = summarizeRuns(syntheticConfig, [
+    [notesScore("notes-001", 0.5)],
+    [notesScore("notes-001", 0.9)]
+  ]);
+  await expect(inspectSummaryArtifact(summaryPath, other)).resolves.toMatchObject({ status: "invalid" });
 });

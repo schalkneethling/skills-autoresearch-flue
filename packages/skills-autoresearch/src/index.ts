@@ -8,6 +8,7 @@ export * from "./sandbox.js";
 export * from "./runner.js";
 export * from "./orchestrator.js";
 export * from "./skill-snapshot.js";
+export * from "./calibration.js";
 export * from "./evaluation.js";
 export * from "./adapters.js";
 export * from "./logger.js";

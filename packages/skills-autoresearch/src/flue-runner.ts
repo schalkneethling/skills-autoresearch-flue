@@ -2,6 +2,7 @@
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { formatEvent } from "./cli.js";
+import { calibrateNoise } from "./calibration.js";
 import { runDeterminizationReport } from "./determinization/run.js";
 import { FlueDeterminizationTransport } from "./determinization/transport.js";
 import { evaluateSkill } from "./evaluation.js";
@@ -12,9 +13,9 @@ import { createRunLog } from "./run-log.js";
 import { normalizeRunOptions, parseBudgetUsd } from "./run-options.js";
 import { readPackageVersion } from "./package-resources.js";
 
-export type RunnerMode = "baseline" | "evaluate" | "smoke" | "research" | "determinize";
+export type RunnerMode = "baseline" | "calibrate" | "evaluate" | "smoke" | "research" | "determinize";
 
-type RunnerWorkflow = "autoresearch" | "evaluate" | "determinize";
+type RunnerWorkflow = "autoresearch" | "calibrate" | "evaluate" | "determinize";
 
 export type RunnerOptions = {
   verbose: boolean;
@@ -33,6 +34,7 @@ function usage(): string {
   return [
     "Usage:",
     "  skills-autoresearch-flue baseline [options]",
+    "  skills-autoresearch-flue calibrate [options]",
     "  skills-autoresearch-flue evaluate [options]",
     "  skills-autoresearch-flue smoke [options]",
     "  skills-autoresearch-flue research [options]",
@@ -41,6 +43,7 @@ function usage(): string {
     "",
     "Commands:",
     "  baseline     Generate workspace/baseline with model calls, then stop before research.",
+    "  calibrate    Measure scoring noise into workspace/calibration and suggest a noise_margin.",
     "  evaluate     Score one skill unchanged into workspace/evaluations/<label>. No researcher runs.",
     "  smoke        Import and validate workspace/baseline without calling a model.",
     "  research     Import workspace/baseline, then run research iterations.",
@@ -52,6 +55,7 @@ function usage(): string {
     "  --guidance-skill <dir>  Override config.json guidance_skill for this run.",
     "  --skill <dir>           Explicit skill directory for evaluate or determinize.",
     "  --label <name>          Evaluation directory name. Defaults to the skill directory name.",
+    "  --runs <count>          Calibration runs per eval, from 2 to 20. Defaults to 3.",
     "  --context-root <dir>    Optional external read-only context for determinize.",
     "  --catalog-root <dir>    Override the bundled deterministic-asset catalog root.",
     "  --output <dir>          Determinization artifact root.",
@@ -108,7 +112,9 @@ export async function runFlueCommand(
         ? await runDeterminizePayload(payload, runWithRuntime)
         : workflow === "evaluate"
           ? await runEvaluatePayload(payload, options.verbose, runLog, runWithRuntime)
-          : await runAutoresearchPayload(payload, options.verbose, runLog, runWithRuntime);
+          : workflow === "calibrate"
+            ? await runCalibratePayload(payload, options.verbose, runLog, runWithRuntime)
+            : await runAutoresearchPayload(payload, options.verbose, runLog, runWithRuntime);
     runLog?.append("run-result", result);
     if (options.verbose) {
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -194,6 +200,47 @@ async function runEvaluatePayload(
       label: result.label,
       evaluationDir: result.evaluationDir,
       normalizedScore: result.aggregate.overall.normalizedScore,
+      ...(runLogPath && { runLogPath }),
+      cost: result.cost,
+      events: result.events.map((event) => event.type)
+    };
+  });
+}
+
+type FlueCalibrationResult = {
+  calibrationDir: string;
+  gap: number;
+  judgeGap: number;
+  suggestedNoiseMargin: number;
+  runLogPath?: string;
+  cost: FlueWorkflowResult["cost"];
+  events: string[];
+};
+
+async function runCalibratePayload(
+  payload: Record<string, unknown>,
+  verbose: boolean,
+  runLog: ReturnType<typeof createRunLog> | undefined,
+  runWithRuntime: typeof withFlueRoleRuntime
+): Promise<FlueCalibrationResult> {
+  const projectRoot = resolve(optionalString(payload, "projectRoot") ?? process.cwd());
+  const runs = optionalNumber(payload, "runs");
+  const budgetUsd = normalizeRunOptions({ budgetUsd: optionalNumber(payload, "budgetUsd") }).budgetUsd;
+  const runLogPath = optionalString(payload, "runLogPath");
+  return runWithRuntime(async (dispatcher) => {
+    const result = await calibrateNoise({
+      projectRoot,
+      ...(runs !== undefined && { runs }),
+      ...(budgetUsd !== undefined && { budgetUsd }),
+      costSource: "provider-reported",
+      agent: new FlueEvalAgent(dispatcher),
+      onEvent: (event) => writeRunEvent(event, verbose, runLog)
+    });
+    return {
+      calibrationDir: result.calibrationDir,
+      gap: result.report.overall.gap,
+      judgeGap: result.report.judge.gap,
+      suggestedNoiseMargin: result.report.suggestedNoiseMargin,
       ...(runLogPath && { runLogPath }),
       cost: result.cost,
       events: result.events.map((event) => event.type)
@@ -290,6 +337,7 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
       "force-research": { type: "boolean" },
       "budget-usd": { type: "string" },
       label: { type: "string" },
+      runs: { type: "string" },
       version: { type: "boolean" },
       help: { type: "boolean", short: "h" }
     },
@@ -331,7 +379,8 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
     values["with-cleanup"],
     values["force-research"],
     values["budget-usd"],
-    values.label
+    values.label,
+    values.runs
   ].some((value) => value !== undefined);
 
   if (values.payload !== undefined) {
@@ -347,13 +396,38 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
 
   if (positionals.length !== 1 || !isRunnerMode(positionals[0])) {
     throw new Error(
-      "Choose a config-driven command: baseline, evaluate, smoke, research, or determinize. Use --help for usage."
+      "Choose a config-driven command: baseline, calibrate, evaluate, smoke, research, or determinize. " +
+        "Use --help for usage."
     );
   }
 
   const mode = positionals[0];
   if (mode !== "evaluate" && values.label !== undefined) {
     throw new Error("--label applies only to evaluate.");
+  }
+  if (mode !== "calibrate" && values.runs !== undefined) {
+    throw new Error("--runs applies only to calibrate.");
+  }
+  if (mode === "calibrate") {
+    if (
+      [
+        values["seed-skill"],
+        values["guidance-skill"],
+        values.resume,
+        values["with-cleanup"],
+        values["force-research"]
+      ].some((value) => value !== undefined && value !== false)
+    ) {
+      throw new Error(
+        "Calibrate does not accept research-only seed, guidance, resume, cleanup, or force options. " +
+          "A calibration runs with no skill mounted."
+      );
+    }
+    if (
+      [values.skill, values["context-root"], values["catalog-root"], values.output].some((value) => value !== undefined)
+    ) {
+      throw new Error("Calibrate does not accept determinize-only skill, context, catalog, or output options.");
+    }
   }
   if (mode === "evaluate") {
     if (
@@ -409,7 +483,7 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
   return {
     verbose: values.verbose ?? false,
     writeRunLog: !(values["no-run-log"] ?? false),
-    ...(mode === "determinize" || mode === "evaluate" ? { workflow: mode } : {}),
+    ...(mode === "determinize" || mode === "evaluate" || mode === "calibrate" ? { workflow: mode } : {}),
     payload: buildConfigDrivenPayload(mode, {
       projectRoot: values.project,
       seedSkillDir: values["seed-skill"],
@@ -420,6 +494,7 @@ export function parseRunnerArgs(argv: string[]): RunnerOptions {
       outputRoot: values.output,
       sessionId: values.session,
       label: values.label,
+      runs: parseRuns(values.runs),
       resume: values.resume,
       withCleanup: values["with-cleanup"],
       forceResearch: values["force-research"],
@@ -440,6 +515,7 @@ export function buildConfigDrivenPayload(
     outputRoot?: string;
     sessionId?: string;
     label?: string;
+    runs?: number;
     resume?: boolean;
     withCleanup?: boolean;
     forceResearch?: boolean;
@@ -449,7 +525,7 @@ export function buildConfigDrivenPayload(
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
   return {
     projectRoot,
-    ...(mode === "determinize" || mode === "evaluate"
+    ...(mode === "determinize" || mode === "evaluate" || mode === "calibrate"
       ? {}
       : { withBaseline: mode !== "baseline", runResearch: mode === "research" }),
     sessionId: options.sessionId ?? `${basename(projectRoot)}-${mode}`,
@@ -457,6 +533,7 @@ export function buildConfigDrivenPayload(
     ...(options.guidanceSkillDir ? { guidanceSkillDir: options.guidanceSkillDir } : {}),
     ...(options.skillDir !== undefined ? { skillDir: options.skillDir } : {}),
     ...(options.label !== undefined ? { label: options.label } : {}),
+    ...(options.runs !== undefined ? { runs: options.runs } : {}),
     ...(options.contextRoot ? { contextRoot: options.contextRoot } : {}),
     ...(options.catalogRoot ? { catalogRoot: options.catalogRoot } : {}),
     ...(options.outputRoot ? { outputRoot: options.outputRoot } : {}),
@@ -467,10 +544,24 @@ export function buildConfigDrivenPayload(
   };
 }
 
+const RUNNER_MODES: readonly string[] = [
+  "baseline",
+  "calibrate",
+  "evaluate",
+  "smoke",
+  "research",
+  "determinize"
+] satisfies RunnerMode[];
+
 function isRunnerMode(value: string): value is RunnerMode {
-  return (
-    value === "baseline" || value === "evaluate" || value === "smoke" || value === "research" || value === "determinize"
-  );
+  return RUNNER_MODES.includes(value);
+}
+
+/** `--runs` as a whole number. Its range is checked by the calibration, which owns the limits. */
+function parseRuns(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^[0-9]+$/u.test(value)) throw new Error(`--runs must be a whole number, got "${value}".`);
+  return Number(value);
 }
 
 function parsePayload(value: string): Record<string, unknown> {
@@ -496,9 +587,16 @@ type QuietAutoresearchResult = Partial<FlueWorkflowResult>;
 
 type QuietEvaluationResult = Partial<FlueEvaluationResult> & { evaluationDir: string };
 
-function isQuietEvaluationResult(
-  result: QuietAutoresearchResult | QuietDeterminizationResult | QuietEvaluationResult
-): result is QuietEvaluationResult {
+type QuietCalibrationResult = Partial<FlueCalibrationResult> & { calibrationDir: string };
+
+type QuietResult =
+  QuietAutoresearchResult | QuietDeterminizationResult | QuietEvaluationResult | QuietCalibrationResult;
+
+function isQuietCalibrationResult(result: QuietResult): result is QuietCalibrationResult {
+  return "calibrationDir" in result;
+}
+
+function isQuietEvaluationResult(result: QuietResult): result is QuietEvaluationResult {
   return "evaluationDir" in result;
 }
 
@@ -512,8 +610,18 @@ export function formatQuietResult(output: string): string | undefined {
   const jsonStart = output.indexOf("{");
   if (jsonStart === -1) return undefined;
   try {
-    const result = JSON.parse(output.slice(jsonStart)) as
-      QuietAutoresearchResult | QuietDeterminizationResult | QuietEvaluationResult;
+    const result = JSON.parse(output.slice(jsonStart)) as QuietResult;
+    if (isQuietCalibrationResult(result)) {
+      const observedCost = result.cost?.actual?.costUsd;
+      return (
+        `Calibration complete: gap ${result.gap?.toFixed(3) ?? "unknown"}; ` +
+        `judge gap ${result.judgeGap?.toFixed(3) ?? "unknown"}; ` +
+        `suggested noise_margin ${result.suggestedNoiseMargin ?? "unknown"}; ` +
+        `model calls ${result.cost?.actual?.totalCalls ?? "unknown"}` +
+        (observedCost === undefined ? "" : `; observed cost $${observedCost.toFixed(4)}`) +
+        `; results ${result.calibrationDir}`
+      );
+    }
     if (isQuietEvaluationResult(result)) {
       const observedCost = result.cost?.actual?.costUsd;
       return (

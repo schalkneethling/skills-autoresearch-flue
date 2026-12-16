@@ -85,7 +85,14 @@ const EMPTY_USAGE: ModelUsageSummary = {
 
 export function createModelCallPreview(
   project: ProjectInputs,
-  options: { withBaseline?: boolean; runResearch?: boolean; evaluateSkill?: boolean; modelBacked?: boolean }
+  options: {
+    withBaseline?: boolean;
+    runResearch?: boolean;
+    evaluateSkill?: boolean;
+    /** A calibration: this many no-skill runs of every eval, then one more judgement of the first run. */
+    calibrationRuns?: number;
+    modelBacked?: boolean;
+  }
 ): ModelCallPreview {
   const evalCount = project.evals.evals.length;
   const maxIterations = project.config.max_iterations;
@@ -94,7 +101,10 @@ export function createModelCallPreview(
   // Every run of a phase makes one producer and one judge call per eval.
   const evalCalls = evalCount * runsPerEval(project.config);
 
-  if (modelBacked) {
+  if (modelBacked && options.calibrationRuns !== undefined) {
+    calls.baseline_producer = evalCount * options.calibrationRuns;
+    calls.baseline_judge = evalCount * (options.calibrationRuns + 1);
+  } else if (modelBacked) {
     if (!options.withBaseline) {
       calls.baseline_producer = evalCalls;
       calls.baseline_judge = evalCalls;

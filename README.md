@@ -43,6 +43,7 @@ pnpm test
 pnpm run typecheck
 pnpm run build
 varlock run -- pnpm run autoresearch -- baseline --project path/to/project
+varlock run -- pnpm run autoresearch -- calibrate --project path/to/project
 varlock run -- pnpm run autoresearch -- evaluate --project path/to/project
 pnpm run autoresearch -- smoke --project path/to/project
 varlock run -- pnpm run autoresearch -- research --project path/to/project
@@ -52,9 +53,9 @@ pnpm run alpha:research
 pnpm run alpha:determinize
 ```
 
-The `baseline`, `evaluate`, `smoke`, `research`, and `determinize` commands derive normal payload fields and the session name, use project configuration, and avoid inline JSON. The `skills-autoresearch-flue` binary behind `pnpm run autoresearch` also accepts `--payload` for advanced debugging; Flue 2 is started, addressed, and stopped inside the process rather than through `flue run`.
+The `baseline`, `calibrate`, `evaluate`, `smoke`, `research`, and `determinize` commands derive normal payload fields and the session name, use project configuration, and avoid inline JSON. The `skills-autoresearch-flue` binary behind `pnpm run autoresearch` also accepts `--payload` for advanced debugging; Flue 2 is started, addressed, and stopped inside the process rather than through `flue run`.
 
-`baseline` generates `workspace/baseline/` with model calls and stops before research. `smoke` and `research` import that baseline. `evaluate` scores one skill unchanged into `workspace/evaluations/<label>/` and runs no researcher.
+`baseline` generates `workspace/baseline/` with model calls and stops before research. `smoke` and `research` import that baseline. `evaluate` scores one skill unchanged into `workspace/evaluations/<label>/` and runs no researcher. `calibrate` measures how far the score moves between identical runs, writes the result to `workspace/calibration/`, and suggests a `noise_margin`.
 
 `alpha:smoke` imports a committed baseline and does not call a model.
 

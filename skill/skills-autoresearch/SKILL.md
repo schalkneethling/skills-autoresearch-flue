@@ -336,7 +336,7 @@ To score one skill unchanged, with no researcher, run `evaluate`. It scores `ori
 varlock run -- pnpm run autoresearch -- evaluate --project path/to/project-root
 ```
 
-`docs/using-the-harness.md` in the harness checkout documents every command (`baseline`, `evaluate`, `smoke`, `research`, `determinize`), every flag, and the optional config fields this skill does not cover: `runs_per_eval` and `noise_margin` (repeat each eval and compare means, for noisy scores), `budget_usd`, `verifier`, `research_start`, `guidance_skill`, and `model_limits`. Read it before adding any of them.
+`docs/using-the-harness.md` in the harness checkout documents every command (`baseline`, `calibrate`, `evaluate`, `smoke`, `research`, `determinize`), every flag, and the optional config fields this skill does not cover: `runs_per_eval` and `noise_margin` (repeat each eval and compare means, for noisy scores), `budget_usd`, `verifier`, `research_start`, `guidance_skill`, and `model_limits`. Read it before adding any of them.
 
 ## Final Validation Gate
 
