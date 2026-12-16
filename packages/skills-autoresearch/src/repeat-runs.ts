@@ -39,6 +39,18 @@ export interface RunStats {
  */
 export type PhaseSummary = AggregateReport & { repeat_runs?: RunStats };
 
+/**
+ * `summary` as the harness wrote it before `repeat_runs.overall` recorded
+ * `lowest`, `highest` and `gap`. `--resume` accepts a stored summary in this
+ * shape, so a run started by an older version can still be resumed.
+ */
+export function withoutNoiseRange(summary: PhaseSummary): PhaseSummary {
+  if (!summary.repeat_runs) return summary;
+  const { normalizedScores, mean, stddev } = summary.repeat_runs.overall;
+  const overall = { normalizedScores, mean, stddev } as RunStats["overall"];
+  return { ...summary, repeat_runs: { ...summary.repeat_runs, overall } };
+}
+
 export interface RunSummary {
   summary: PhaseSummary;
   stats: RunStats;
@@ -188,11 +200,11 @@ export function suggestedNoiseMargin(baseline: RunStats): number | undefined {
   if (baseline.runs < 2) return undefined;
   const margin = baseline.overall.gap / Math.sqrt(baseline.runs);
   const rounded = Math.round(margin * 1000) / 1000;
-  return rounded < margin - SUGGESTION_EPSILON ? Math.round((rounded + 0.001) * 1000) / 1000 : rounded;
+  return rounded < margin - SCORE_EPSILON ? Math.round((rounded + 0.001) * 1000) / 1000 : rounded;
 }
 
-/** Absorbs floating-point noise, so a gap of exactly 0.03 does not round up to 0.031. */
-const SUGGESTION_EPSILON = 1e-9;
+/** Absorbs floating-point error in scores that are sums and differences of decimals such as 0.7 and 0.9. */
+const SCORE_EPSILON = 1e-9;
 
 export type NoiseAdvice =
   /** One run per eval and a margin of 0: nothing separates a real gain from chance. */
@@ -216,7 +228,8 @@ export function noiseAdvice(
 ): NoiseAdvice[] {
   if (baseline.runs === 1) return noiseMargin(config) === 0 ? [{ type: "scoring-noise-unmeasured" }] : [];
   const headroom = config.target_score - baseline.overall.mean;
-  return headroom > 0 && baseline.overall.gap > headroom
+  // The tolerance keeps a gap that equals the headroom from warning because of floating-point error.
+  return headroom > 0 && baseline.overall.gap - headroom > SCORE_EPSILON
     ? [
         {
           type: "scoring-noise-exceeds-headroom",

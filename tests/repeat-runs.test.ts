@@ -5,13 +5,16 @@ import { createModelCallPreview } from "../packages/skills-autoresearch/src/cost
 import { evaluateSkill } from "../packages/skills-autoresearch/src/evaluation.js";
 import { orchestrateBaseline, SkillResearcher } from "../packages/skills-autoresearch/src/orchestrator.js";
 import { loadProject } from "../packages/skills-autoresearch/src/project.js";
+import { inspectSummaryArtifact } from "../packages/skills-autoresearch/src/resume.js";
 import {
   beatsBaseline,
   computeRunStats,
   findScoreRegressions,
   noiseAdvice,
   replacesBest,
-  suggestedNoiseMargin
+  suggestedNoiseMargin,
+  summarizeRuns,
+  withoutNoiseRange
 } from "../packages/skills-autoresearch/src/repeat-runs.js";
 import { EvalAgent } from "../packages/skills-autoresearch/src/runner.js";
 import { ProjectConfigSchema, parseWithSchema } from "../packages/skills-autoresearch/src/schemas.js";
@@ -501,6 +504,8 @@ test("noise advice warns about unmeasured noise and about noise wider than the r
 
   // The same noise with 0.2 left to the target leaves room for a real gain.
   expect(noiseAdvice({ target_score: 0.95 }, noisy)).toEqual([]);
+  // Runs of 0.7 and 0.9 leave exactly 0.2 to a target of 1. Floating-point error must not turn that tie into a warning.
+  expect(noiseAdvice({ target_score: 1 }, stats([{ "notes-001": 0.7 }, { "notes-001": 0.9 }]))).toEqual([]);
   // A baseline already at the target has no room to compare the noise with.
   expect(noiseAdvice({ target_score: 0.7 }, noisy)).toEqual([]);
 });
@@ -598,4 +603,22 @@ test("research warns when the baseline's runs differ by more than the room left 
       "Reaching the target could be chance. Raise runs_per_eval or add evals"
   });
   expect(result.events.some((event) => event.type === "scoring-noise-unmeasured")).toBe(false);
+});
+
+test("resume accepts a repeated-run summary written before the noise range was recorded", async () => {
+  const root = await tempProject();
+  const summaryPath = join(root, "summary.json");
+  const { summary } = summarizeRuns(syntheticConfig, [[notesScore("notes-001", 0.7)], [notesScore("notes-001", 0.9)]]);
+  const older = withoutNoiseRange(summary);
+  expect(Object.keys(older.repeat_runs?.overall ?? {}).sort()).toEqual(["mean", "normalizedScores", "stddev"]);
+
+  await writeFile(summaryPath, JSON.stringify(older));
+  await expect(inspectSummaryArtifact(summaryPath, summary)).resolves.toMatchObject({ status: "complete" });
+
+  // An older summary whose scores differ is still stale.
+  const { summary: other } = summarizeRuns(syntheticConfig, [
+    [notesScore("notes-001", 0.5)],
+    [notesScore("notes-001", 0.9)]
+  ]);
+  await expect(inspectSummaryArtifact(summaryPath, other)).resolves.toMatchObject({ status: "invalid" });
 });

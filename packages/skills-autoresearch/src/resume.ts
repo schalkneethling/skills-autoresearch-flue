@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { join, relative } from "node:path";
 import { resolveContainedPath } from "./contained-path.js";
 import { AggregateReport } from "./aggregate.js";
-import type { PhaseSummary } from "./repeat-runs.js";
+import { withoutNoiseRange, type PhaseSummary } from "./repeat-runs.js";
 import { validateEvalScore } from "./score.js";
 import { JUDGE_TRANSCRIPTS, PRODUCER_TRANSCRIPTS, RESEARCH_TRANSCRIPTS } from "./project-layout.js";
 import {
@@ -249,7 +249,7 @@ export async function inspectSummaryArtifact(
     if (!isAggregateReport(summary)) {
       throw new Error("expected an aggregate report");
     }
-    if (expected && !isDeepStrictEqual(summary, expected)) {
+    if (expected && !isDeepStrictEqual(summary, expected) && !isDeepStrictEqual(summary, withoutNoiseRange(expected))) {
       throw new Error("does not match the aggregate recomputed from persisted scores");
     }
     return { status: "complete", value: summary };
