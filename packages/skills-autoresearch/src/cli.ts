@@ -313,6 +313,29 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
         level: "log",
         message: `Aggregated score: ${formatScore(event.stats)}`
       };
+    case "baseline-noise-measured":
+      return {
+        level: "log",
+        message:
+          `Baseline scoring noise across ${event.runs} runs: lowest ${event.lowest.toFixed(3)}, ` +
+          `highest ${event.highest.toFixed(3)}, gap ${event.gap.toFixed(3)}. ` +
+          `Suggested noise_margin: ${event.suggestedNoiseMargin} (configured: ${event.noiseMargin})`
+      };
+    case "scoring-noise-unmeasured":
+      return {
+        level: "warn",
+        message:
+          "Scoring noise is not measured: runs_per_eval is 1 and noise_margin is 0, so an iteration that scores " +
+          "higher by chance counts as an improvement. Set runs_per_eval to 2 or more to measure it"
+      };
+    case "scoring-noise-exceeds-headroom":
+      return {
+        level: "warn",
+        message:
+          `Baseline runs differ by ${event.gap.toFixed(3)}, more than the ${event.headroom.toFixed(3)} between the ` +
+          `baseline's ${event.baselineScore.toFixed(3)} and the target of ${event.targetScore.toFixed(3)}. ` +
+          "Reaching the target could be chance. Raise runs_per_eval or add evals"
+      };
     case "research-loop-ready":
       return {
         level: "debug",

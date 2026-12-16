@@ -23,6 +23,12 @@ export interface RunStats {
     normalizedScores: number[];
     mean: number;
     stddev: number;
+    /** The lowest of `normalizedScores`. */
+    lowest: number;
+    /** The highest of `normalizedScores`. */
+    highest: number;
+    /** `highest - lowest`: how far the score moved between runs of the same skill. 0 when there is a single run. */
+    gap: number;
   };
 }
 
@@ -96,6 +102,8 @@ export function summarizeRuns(config: ProjectConfig, runs: EvalScore[][]): RunSu
     first.map((score, index) => ({ ...score, total_score: evals[index].mean }))
   );
   const normalizedScores = runs.map((run) => aggregateScores(config, run).overall.normalizedScore);
+  const lowest = Math.min(...normalizedScores);
+  const highest = Math.max(...normalizedScores);
   const stats: RunStats = {
     runs: runs.length,
     evals,
@@ -103,7 +111,10 @@ export function summarizeRuns(config: ProjectConfig, runs: EvalScore[][]): RunSu
       normalizedScores,
       // The number summary.json reports, so a decision never disagrees with the summary in the last digit.
       mean: aggregate.overall.normalizedScore,
-      stddev: stddev(normalizedScores)
+      stddev: stddev(normalizedScores),
+      lowest,
+      highest,
+      gap: highest - lowest
     }
   };
   return { summary: stats.runs > 1 ? { ...aggregate, repeat_runs: stats } : aggregate, stats };
@@ -162,6 +173,60 @@ export function replacesBest(
   if (bestMean === undefined) return true;
   if (candidateMean >= targetScore && bestMean < targetScore) return true;
   return candidateMean - bestMean > noiseMargin;
+}
+
+/**
+ * The `noise_margin` that the baseline's own runs support, or undefined when a
+ * single run measured nothing.
+ *
+ * `gap` is how far one run landed from another. The harness compares means of
+ * `runs` runs, and a mean of that many runs moves about 1/sqrt(runs) as far as
+ * a single run does, so the margin is the gap divided by sqrt(runs). It is
+ * rounded up to three decimals so the suggestion never sits below the measurement.
+ */
+export function suggestedNoiseMargin(baseline: RunStats): number | undefined {
+  if (baseline.runs < 2) return undefined;
+  const margin = baseline.overall.gap / Math.sqrt(baseline.runs);
+  const rounded = Math.round(margin * 1000) / 1000;
+  return rounded < margin - SUGGESTION_EPSILON ? Math.round((rounded + 0.001) * 1000) / 1000 : rounded;
+}
+
+/** Absorbs floating-point noise, so a gap of exactly 0.03 does not round up to 0.031. */
+const SUGGESTION_EPSILON = 1e-9;
+
+export type NoiseAdvice =
+  /** One run per eval and a margin of 0: nothing separates a real gain from chance. */
+  | { type: "scoring-noise-unmeasured" }
+  /** The baseline's runs differ by more than the distance left to the target. */
+  | {
+      type: "scoring-noise-exceeds-headroom";
+      gap: number;
+      headroom: number;
+      baselineScore: number;
+      targetScore: number;
+    };
+
+/**
+ * What to tell the author about scoring noise before the first research
+ * iteration. Empty when the settings and the measurement give no cause.
+ */
+export function noiseAdvice(
+  config: Pick<ProjectConfig, "noise_margin" | "target_score">,
+  baseline: RunStats
+): NoiseAdvice[] {
+  if (baseline.runs === 1) return noiseMargin(config) === 0 ? [{ type: "scoring-noise-unmeasured" }] : [];
+  const headroom = config.target_score - baseline.overall.mean;
+  return headroom > 0 && baseline.overall.gap > headroom
+    ? [
+        {
+          type: "scoring-noise-exceeds-headroom",
+          gap: baseline.overall.gap,
+          headroom,
+          baselineScore: baseline.overall.mean,
+          targetScore: config.target_score
+        }
+      ]
+    : [];
 }
 
 /** Runs of a phase that sit on disk beyond the configured count, as directory names under `repeat-runs/`. */

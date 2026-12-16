@@ -757,7 +757,7 @@ workspace/iterations/1/                and workspace/evaluations/<label>/
   repeat-runs/2/outputs/<eval-id>/
 ```
 
-With more than one run, every score in `summary.json` is a mean, and a `repeat_runs` block records the detail: each eval's score in every run with its `mean` and `stddev`, and the whole eval set's normalized score in every run. The terminal output shows the mean, its standard deviation, and the eval whose scores were furthest apart. An eval with a wide spread is worth reading: its task or rubric may leave too much to the judge.
+With more than one run, every score in `summary.json` is a mean, and a `repeat_runs` block records the detail: each eval's score in every run with its `mean` and `stddev`, and the whole eval set's normalized score in every run with its `mean`, `stddev`, `lowest`, `highest` and `gap` (highest minus lowest). The terminal output shows the mean, its standard deviation, and the eval whose scores were furthest apart. An eval with a wide spread is worth reading: its task or rubric may leave too much to the judge.
 
 Things to know:
 
@@ -768,7 +768,26 @@ Things to know:
 - Changing either setting changes `config.json`, so `--resume` refuses to continue a run that started with other values. See [Run manifest](#run-manifest).
 - No eval may have the id `repeat-runs`.
 
-As a starting point, a measurement of one project with this harness found that the aggregate score of two identical single runs differed by up to about 0.055. Three runs per eval with a `noise_margin` of `0.03` suited that project. Measure your own with `evaluate`: score one skill several times under different labels and compare the results.
+#### Measuring the noise
+
+A baseline with `runs_per_eval` of 2 or more measures the noise for you, because every run scores the same unchanged skill. After the baseline, the harness reports the lowest and highest overall score, the gap between them, and a suggested `noise_margin`:
+
+```text
+Baseline scoring noise across 3 runs: lowest 0.700, highest 0.900, gap 0.200. Suggested noise_margin: 0.116 (configured: 0.01)
+```
+
+The suggestion is the gap divided by the square root of `runs_per_eval`, rounded up to three decimals. The gap says how far one run lands from another. The harness compares means of several runs, and a mean of three runs moves about 1/√3 as far as a single run does, so the margin can be that much smaller than the gap. The harness only reports the suggestion. It never changes `config.json`, so set `noise_margin` yourself and generate the baseline again.
+
+The more runs, the better the measurement: two runs give one difference, which can land small by chance. As a reference point, one project measured with this harness had a gap of about 0.055 between identical runs, and three runs per eval with a `noise_margin` of `0.03` suited it.
+
+Before the first research iteration, the harness warns in two cases:
+
+| Warning                          | When                                                                                                    | What to do                                                             |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `scoring-noise-unmeasured`       | `runs_per_eval` is 1 and `noise_margin` is 0, so an iteration that scores higher by chance is accepted. | Set `runs_per_eval` to 2 or more, or set a `noise_margin` you trust.   |
+| `scoring-noise-exceeds-headroom` | The baseline's gap is larger than the distance from the baseline's mean to `target_score`.              | Raise `runs_per_eval` or add evals, so the noise is smaller than that. |
+
+Both are warnings. The run continues.
 
 ### Score checks
 

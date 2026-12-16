@@ -19,8 +19,11 @@ import {
   beatsBaseline,
   findExtraRepeatRuns,
   findScoreRegressions,
+  noiseAdvice,
+  NoiseAdvice,
   noiseMargin,
   replacesBest,
+  suggestedNoiseMargin,
   PhaseSummary,
   repeatRunOutputRoot,
   repeatRunScoreDir,
@@ -112,6 +115,18 @@ export type RunEvent =
   | { type: "research-loop-ready"; completedIterations: number; maxIterations: number }
   | { type: "budget-reached"; budgetUsd: number; actualCostUsd: number; completedIterations: number }
   | { type: "aggregated"; aggregate: PhaseSummary; stats: RunStats }
+  | {
+      /** The baseline ran each eval more than once, so its runs measure how far the score moves by chance. */
+      type: "baseline-noise-measured";
+      runs: number;
+      lowest: number;
+      highest: number;
+      gap: number;
+      noiseMargin: number;
+      /** The margin the measurement supports. See `suggestedNoiseMargin`. */
+      suggestedNoiseMargin: number;
+    }
+  | NoiseAdvice
   | { type: "evaluation-started"; label: string; skillDir: string; evals: number }
   | { type: "evaluation-scored"; label: string; evaluationDir: string; aggregate: PhaseSummary; stats: RunStats };
 
@@ -204,6 +219,18 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
   const baseline = summarizeRuns(project.config, baselineRuns);
   const aggregate = baseline.summary;
   emit({ type: "aggregated", aggregate, stats: baseline.stats });
+  const suggestedMargin = suggestedNoiseMargin(baseline.stats);
+  if (suggestedMargin !== undefined) {
+    emit({
+      type: "baseline-noise-measured",
+      runs: baseline.stats.runs,
+      lowest: baseline.stats.overall.lowest,
+      highest: baseline.stats.overall.highest,
+      gap: baseline.stats.overall.gap,
+      noiseMargin: noiseMargin(project.config),
+      suggestedNoiseMargin: suggestedMargin
+    });
+  }
   if (!runOptions.withBaseline) {
     await persistGeneratedBaselineSummary(projectLayout(project.root).baselineDir, aggregate);
   }
@@ -244,6 +271,8 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
       iterations: []
     });
   }
+
+  for (const advice of noiseAdvice(project.config, baseline.stats)) emit(advice);
 
   const research = await runResearchIterations(
     project,
