@@ -33,6 +33,7 @@ Keep this file short. Use it as orientation before reading deeper docs.
 - `packages/skills-autoresearch/src/model-agent.ts`: model requests, prompt file selection, and artifact application.
 - `packages/skills-autoresearch/src/prompts/`: producer, judge, and researcher prompt builders.
 - `packages/skills-autoresearch/src/evaluation.ts`: the `evaluate` command.
+- `packages/skills-autoresearch/src/calibration.ts`: the `calibrate` command, which measures scoring noise.
 - `packages/skills-autoresearch/src/repeat-runs.ts`: `runs_per_eval` and `noise_margin` statistics and decision rules.
 - `packages/skills-autoresearch/src/runner.ts`: eval execution and concurrency helper.
 - `packages/skills-autoresearch/src/schemas.ts`: Valibot schemas and public data contracts.

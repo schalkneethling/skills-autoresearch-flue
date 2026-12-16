@@ -637,6 +637,59 @@ A fresh run should return events including `baseline-started`, `baseline-generat
 path/to/my-autoresearch-project/workspace/baseline/
 ```
 
+## Measure Scoring Noise
+
+Use `calibrate` to find out how far the score moves when nothing changes, before you trust any improvement:
+
+```bash
+varlock run -- pnpm run autoresearch -- calibrate --project path/to/my-autoresearch-project
+```
+
+The command does two things:
+
+1. It produces and judges every eval several times with no skill mounted, exactly as a baseline does. The gap between the lowest and the highest overall score is the noise of the producer and the judge together.
+2. It judges the outputs of run 1 a second time. The output is the same both times, so any difference comes from the judge alone.
+
+- `--runs <count>` sets how many times each eval runs, from 2 to 20. It defaults to 3. More runs give a better measurement and cost more.
+- `--budget-usd <amount>` caps observed spend.
+
+The command makes one producer call and one judge call per eval for each run, plus one more judge call per eval for the second judgement. Three runs of ten evals make 30 producer calls and 40 judge calls. It ends with one line:
+
+```text
+Scoring noise across 3 runs: lowest 0.700, highest 0.900, gap 0.200. Judge alone: 1 of 2 evals scored differently when judged twice (gap 0.100). Suggested noise_margin for runs_per_eval 1: 0.2 (configured: 0)
+```
+
+It writes:
+
+```text
+workspace/calibration/
+  scores-<n>.json                      run 1
+  outputs/<eval-id>/
+  repeat-runs/2/scores-<n>.json        run 2, and so on
+  repeat-runs/2/outputs/<eval-id>/
+  rejudge/scores-<n>.json              the second judgement of run 1
+  rejudge/outputs/<eval-id>/           a copy of run 1's output, with the second judge transcript
+  summary.json
+  cost-summary.json
+```
+
+`summary.json` holds the overall `lowest`, `highest` and `gap`, each eval's score in every run, the suggested `noise_margin`, and a `judge` block. The `judge` block lists every eval the judge scored differently the second time, with the dimensions that changed.
+
+How to read the result:
+
+| What you see                                                    | What it means                                             | What to do                                                                                                                              |
+| --------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| The judge gap is close to the overall gap                       | Most of the noise comes from the judge.                   | Rewrite the rubric dimensions named under `judge.disagreements` as claims that can be checked, or move them to a [verifier](#verifier). |
+| The judge gap is near 0 and the overall gap is large            | The producer writes different outputs from run to run.    | Raise `runs_per_eval`, or add evals, so that one unusual output moves the mean less.                                                    |
+| One eval has scores far apart in `evals`                        | That eval's task or rubric leaves too much open.          | Read its outputs in each run and tighten the task or the rubric.                                                                        |
+| The overall gap is larger than the improvement you would act on | The eval set cannot yet show an improvement of that size. | Raise `runs_per_eval` or add evals, then calibrate again.                                                                               |
+
+The second judgement measures the judge on run 1's outputs only, and one repeat per eval, so treat a small judge gap as an indication, not a proof.
+
+The suggested `noise_margin` is for the `runs_per_eval` in your `config.json`, not for the number of calibration runs. [Measuring the noise](#measuring-the-noise) explains the calculation. The harness never changes `config.json`: set `noise_margin` yourself.
+
+`calibrate` does not read or change `workspace/baseline/` or `workspace/iterations/`, and `--with-cleanup` leaves `workspace/calibration/` in place. The command refuses to start when `workspace/calibration/` already exists, and it does not support `--resume`. To calibrate again, for example after changing the rubric, move or remove that directory first.
+
 ## Score A Skill Unchanged
 
 Use `evaluate` to measure one skill exactly as it is. The producer runs every eval with the skill mounted, the judge scores each output, and no researcher runs, so the skill is never changed:
@@ -770,13 +823,15 @@ Things to know:
 
 #### Measuring the noise
 
-A baseline with `runs_per_eval` of 2 or more measures the noise for you, because every run scores the same unchanged skill. After the baseline, the harness reports the lowest and highest overall score, the gap between them, and a suggested `noise_margin`:
+There are two ways to measure it. The [`calibrate` command](#measure-scoring-noise) measures it without touching the baseline or `runs_per_eval`, and also measures the judge on its own. Use it when you run each eval once, or before you settle on `runs_per_eval`.
+
+A baseline with `runs_per_eval` of 2 or more also measures the noise, because every run scores the same unchanged skill. After the baseline, the harness reports the lowest and highest overall score, the gap between them, and a suggested `noise_margin`:
 
 ```text
 Baseline scoring noise across 3 runs: lowest 0.700, highest 0.900, gap 0.200. Suggested noise_margin: 0.116 (configured: 0.01)
 ```
 
-The suggestion is the gap divided by the square root of `runs_per_eval`, rounded up to three decimals. The gap says how far one run lands from another. The harness compares means of several runs, and a mean of three runs moves about 1/√3 as far as a single run does, so the margin can be that much smaller than the gap. The harness only reports the suggestion. It never changes `config.json`, so set `noise_margin` yourself and generate the baseline again.
+The suggestion is the gap divided by the square root of `runs_per_eval`, rounded up to three decimals. The gap says how far one run lands from another. The harness compares means of several runs, and a mean of three runs moves about 1/√3 as far as a single run does, so the margin can be that much smaller than the gap. With `runs_per_eval` at 1 the harness compares single runs, so the suggestion is the gap itself. The harness only reports the suggestion. It never changes `config.json`, so set `noise_margin` yourself and generate the baseline again.
 
 The more runs, the better the measurement: two runs give one difference, which can land small by chance. As a reference point, one project measured with this harness had a gap of about 0.055 between identical runs, and three runs per eval with a `noise_margin` of `0.03` suited it.
 
@@ -784,7 +839,7 @@ Before the first research iteration, the harness warns in two cases:
 
 | Warning                          | When                                                                                                    | What to do                                                             |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `scoring-noise-unmeasured`       | `runs_per_eval` is 1 and `noise_margin` is 0, so an iteration that scores higher by chance is accepted. | Set `runs_per_eval` to 2 or more, or set a `noise_margin` you trust.   |
+| `scoring-noise-unmeasured`       | `runs_per_eval` is 1 and `noise_margin` is 0, so an iteration that scores higher by chance is accepted. | Run `calibrate`, or set `runs_per_eval` to 2 or more.                  |
 | `scoring-noise-exceeds-headroom` | The baseline's gap is larger than the distance from the baseline's mean to `target_score`.              | Raise `runs_per_eval` or add evals, so the noise is smaller than that. |
 
 Both are warnings. The run continues.

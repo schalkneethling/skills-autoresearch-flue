@@ -197,8 +197,16 @@ export function replacesBest(
  * rounded up to three decimals so the suggestion never sits below the measurement.
  */
 export function suggestedNoiseMargin(baseline: RunStats): number | undefined {
-  if (baseline.runs < 2) return undefined;
-  const margin = baseline.overall.gap / Math.sqrt(baseline.runs);
+  return baseline.runs < 2 ? undefined : noiseMarginForGap(baseline.overall.gap, baseline.runs);
+}
+
+/**
+ * The `noise_margin` for a measured `gap` between single runs, when the
+ * harness will compare means of `comparedRuns` runs. With one run per eval the
+ * margin is the gap itself.
+ */
+export function noiseMarginForGap(gap: number, comparedRuns: number): number {
+  const margin = gap / Math.sqrt(comparedRuns);
   const rounded = Math.round(margin * 1000) / 1000;
   return rounded < margin - SCORE_EPSILON ? Math.round((rounded + 0.001) * 1000) / 1000 : rounded;
 }

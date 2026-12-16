@@ -7,6 +7,7 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Add the `baseline` command, which generates `workspace/baseline/` with model calls and stops before research.
 - Add the `evaluate` command, which scores one skill unchanged into `workspace/evaluations/<label>/` without running the researcher.
 - Add the `runs_per_eval` and `noise_margin` config fields, which repeat every eval and compare mean scores so that scoring noise does not decide a result.
+- Add the `calibrate` command, which measures scoring noise into `workspace/calibration/` without touching the baseline, judges run 1 a second time to measure the judge alone, and suggests a `noise_margin`.
 - Report the scoring noise that a repeated baseline measures (lowest, highest, gap) with a suggested `noise_margin`, and warn before research when noise is unmeasured or wider than the room left to `target_score`.
 - Add the optional `verifier` config field, a deterministic check that can cap an eval's score.
 - Add the optional `input_files` eval field, which limits the input files a producer and judge see.

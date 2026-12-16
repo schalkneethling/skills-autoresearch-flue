@@ -33,6 +33,7 @@ export interface ProjectLayout {
   researchManifestPath: string;
   determinizationDir: string;
   evaluationsDir: string;
+  calibrationDir: string;
   evaluationDir(label: string): string;
   iterationDir(iteration: number): string;
   iterationSkillDir(iteration: number): string;
@@ -57,6 +58,7 @@ export function projectLayout(root: string): ProjectLayout {
     researchManifestPath: join(iterationsDir, RUN_MANIFEST_FILE),
     determinizationDir: join(workspaceDir, "determinization"),
     evaluationsDir: join(workspaceDir, "evaluations"),
+    calibrationDir: join(workspaceDir, "calibration"),
     evaluationDir: (label) => join(workspaceDir, "evaluations", label),
     iterationDir: (iteration) => join(iterationsDir, String(iteration)),
     iterationSkillDir: (iteration) => join(iterationsDir, String(iteration), "skill"),

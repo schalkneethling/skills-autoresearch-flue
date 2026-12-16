@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AggregateReport } from "./aggregate.js";
 import { importBaselineArtefacts } from "./baseline.js";
+import type { CalibrationReport } from "./calibration.js";
 import {
   assertBudgetIsEnforceable,
   CostSource,
@@ -58,7 +59,7 @@ export type RunEvent =
   | { type: "baseline-resumed"; scores: number; remaining: number }
   | {
       type: "eval-started";
-      phase: "baseline" | "iteration" | "evaluation";
+      phase: "baseline" | "iteration" | "evaluation" | "calibration";
       iteration?: number;
       /** Which run of `runs_per_eval` this is. Absent when each eval runs once. */
       run?: number;
@@ -68,7 +69,7 @@ export type RunEvent =
     }
   | {
       type: "eval-completed";
-      phase: "baseline" | "iteration" | "evaluation";
+      phase: "baseline" | "iteration" | "evaluation" | "calibration";
       iteration?: number;
       run?: number;
       evalId: string;
@@ -127,6 +128,8 @@ export type RunEvent =
       suggestedNoiseMargin: number;
     }
   | NoiseAdvice
+  | { type: "calibration-started"; runs: number; evals: number }
+  | { type: "calibration-completed"; calibrationDir: string; report: CalibrationReport }
   | { type: "evaluation-started"; label: string; skillDir: string; evals: number }
   | { type: "evaluation-scored"; label: string; evaluationDir: string; aggregate: PhaseSummary; stats: RunStats };
 

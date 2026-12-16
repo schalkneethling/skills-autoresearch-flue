@@ -226,13 +226,14 @@ export function writeEvents(events: RunEvent[], logger: Logger): void {
 }
 
 function phaseLabel(event: {
-  phase: "baseline" | "iteration" | "evaluation";
+  phase: "baseline" | "iteration" | "evaluation" | "calibration";
   iteration?: number;
   run?: number;
 }): string {
   const run = event.run === undefined ? "" : ` run ${event.run}`;
   if (event.phase === "baseline") return `Baseline${run}`;
   if (event.phase === "evaluation") return `Evaluation${run}`;
+  if (event.phase === "calibration") return `Calibration${run}`;
   return `Iteration ${event.iteration}${run}`;
 }
 
@@ -298,6 +299,26 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
         message: `${phase}: eval ${event.index}/${event.total} complete (${event.evalId}) → ${event.outputDir}`
       };
     }
+    case "calibration-started":
+      return {
+        level: "log",
+        message:
+          `Calibrating scoring noise: ${event.evals} evals, ${event.runs} runs with no skill mounted, ` +
+          "then run 1 judged a second time"
+      };
+    case "calibration-completed": {
+      const { overall, judge } = event.report;
+      return {
+        level: "log",
+        message:
+          `Scoring noise across ${event.report.runs} runs: lowest ${overall.lowest.toFixed(3)}, ` +
+          `highest ${overall.highest.toFixed(3)}, gap ${overall.gap.toFixed(3)}. ` +
+          `Judge alone: ${judge.disagreements.length} of ${judge.evals} evals scored differently when judged twice ` +
+          `(gap ${judge.gap.toFixed(3)}). ` +
+          `Suggested noise_margin for runs_per_eval ${event.report.runsPerEval}: ` +
+          `${event.report.suggestedNoiseMargin} (configured: ${event.report.noiseMargin})`
+      };
+    }
     case "evaluation-started":
       return {
         level: "log",
@@ -326,7 +347,7 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
         level: "warn",
         message:
           "Scoring noise is not measured: runs_per_eval is 1 and noise_margin is 0, so an iteration that scores " +
-          "higher by chance counts as an improvement. Set runs_per_eval to 2 or more to measure it"
+          "higher by chance counts as an improvement. Run calibrate to measure it, or set runs_per_eval to 2 or more"
       };
     case "scoring-noise-exceeds-headroom":
       return {
