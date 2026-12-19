@@ -684,6 +684,8 @@ How to read the result:
 | One eval has scores far apart in `evals`                        | That eval's task or rubric leaves too much open.          | Read its outputs in each run and tighten the task or the rubric.                                                                        |
 | The overall gap is larger than the improvement you would act on | The eval set cannot yet show an improvement of that size. | Raise `runs_per_eval` or add evals, then calibrate again.                                                                               |
 
+When every run scores the maximum, the command warns instead of reporting a gap. The score cannot move up, so a gap of 0 there says the evals are too easy to tell candidates apart, not that scoring is steady. `summary.json` records this as `atCeiling`. Add harder evals, then calibrate again.
+
 The second judgement measures the judge on run 1's outputs only, and one repeat per eval, so treat a small judge gap as an indication, not a proof.
 
 The suggested `noise_margin` is for the `runs_per_eval` in your `config.json`, not for the number of calibration runs. [Measuring the noise](#measuring-the-noise) explains the calculation. The harness never changes `config.json`: set `noise_margin` yourself.

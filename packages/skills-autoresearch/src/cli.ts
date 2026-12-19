@@ -308,6 +308,14 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
       };
     case "calibration-completed": {
       const { overall, judge } = event.report;
+      if (event.report.atCeiling) {
+        return {
+          level: "warn",
+          message:
+            `Every one of the ${event.report.runs} runs scored the maximum, so this calibration measured the ceiling ` +
+            "of the evals, not their noise. Add harder evals, then calibrate again"
+        };
+      }
       return {
         level: "log",
         message:

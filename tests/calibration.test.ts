@@ -127,6 +127,25 @@ test("the second judgement scores a copy and leaves run 1 as it was", async () =
   // A judge that agrees with itself measured no judge noise.
   expect(report.judge).toMatchObject({ gap: 0, disagreements: [] });
   expect(report.suggestedNoiseMargin).toBe(0);
+  // Steady scores below the maximum are a real measurement, not a ceiling.
+  expect(report.atCeiling).toBe(false);
+});
+
+test("calibration warns when every run scores the maximum, because a ceiling hides the noise", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, syntheticEvals);
+  const { agent } = calibrationAgent({ runs: { "notes-001": [1, 1] }, rejudge: { "notes-001": 1 } });
+
+  const result = await calibrateNoise({ projectRoot: root, agent, runs: 2 });
+
+  expect(result.report).toMatchObject({ atCeiling: true, suggestedNoiseMargin: 0 });
+  const completed = result.events.find((event) => event.type === "calibration-completed");
+  expect(completed && formatEvent(completed)).toEqual({
+    level: "warn",
+    message:
+      "Every one of the 2 runs scored the maximum, so this calibration measured the ceiling of the evals, " +
+      "not their noise. Add harder evals, then calibrate again"
+  });
 });
 
 test("the suggested margin is for the project's own runs_per_eval, not the calibration's run count", async () => {

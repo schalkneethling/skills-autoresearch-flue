@@ -76,6 +76,11 @@ export interface CalibrationReport {
   runsPerEval: number;
   noiseMargin: number;
   suggestedNoiseMargin: number;
+  /**
+   * Every run scored the maximum. The score cannot move up, so a gap of 0 here
+   * says the evals are too easy to measure anything, not that scoring is steady.
+   */
+  atCeiling: boolean;
 }
 
 export interface CalibrationResult {
@@ -156,7 +161,8 @@ export async function calibrateNoise(options: CalibrateNoiseOptions): Promise<Ca
     },
     runsPerEval: configuredRuns,
     noiseMargin: noiseMargin(project.config),
-    suggestedNoiseMargin: noiseMarginForGap(stats.overall.gap, configuredRuns)
+    suggestedNoiseMargin: noiseMarginForGap(stats.overall.gap, configuredRuns),
+    atCeiling: !scoresDiffer(stats.overall.lowest, 1)
   };
   await writeJson(join(calibrationDir, "summary.json"), report);
   const cost = costTracker.summary();
