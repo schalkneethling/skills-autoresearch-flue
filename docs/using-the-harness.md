@@ -677,14 +677,16 @@ workspace/calibration/
 
 How to read the result:
 
-| What you see                                                    | What it means                                             | What to do                                                                                                                              |
-| --------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| The judge gap is close to the overall gap                       | Most of the noise comes from the judge.                   | Rewrite the rubric dimensions named under `judge.disagreements` as claims that can be checked, or move them to a [verifier](#verifier). |
-| The judge gap is near 0 and the overall gap is large            | The producer writes different outputs from run to run.    | Raise `runs_per_eval`, or add evals, so that one unusual output moves the mean less.                                                    |
-| One eval has scores far apart in `evals`                        | That eval's task or rubric leaves too much open.          | Read its outputs in each run and tighten the task or the rubric.                                                                        |
-| The overall gap is larger than the improvement you would act on | The eval set cannot yet show an improvement of that size. | Raise `runs_per_eval` or add evals, then calibrate again.                                                                               |
+| What you see                                                                     | What it means                                                                    | What to do                                                                                                                              |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `judge.disagreements` lists evals, and the judge gap is close to the overall gap | Most of the noise comes from the judge.                                          | Rewrite the rubric dimensions named under `judge.disagreements` as claims that can be checked, or move them to a [verifier](#verifier). |
+| `judge.disagreements` is empty and the overall gap is large                      | The judge repeated its scores for run 1, so the producer is the likelier source. | Compare the outputs across runs. If they differ, raise `runs_per_eval` or add evals, so that one unusual output moves the mean less.    |
+| One eval has scores far apart in `evals`                                         | That eval's task or rubric leaves too much open.                                 | Read its outputs in each run and tighten the task or the rubric.                                                                        |
+| The overall gap is larger than the improvement you would act on                  | The eval set cannot yet show an improvement of that size.                        | Raise `runs_per_eval` or add evals, then calibrate again.                                                                               |
 
 When every run scores the maximum, the command warns instead of reporting a gap. The score cannot move up, so a gap of 0 there says the evals are too easy to tell candidates apart, not that scoring is steady. `summary.json` records this as `atCeiling`. Add harder evals, then calibrate again.
+
+Read `judge.disagreements` before the judge gap. The judge gap compares the two overall scores, so opposite changes cancel: one eval scored a point higher and another a point lower give a judge gap of 0, although the judge changed its mind twice. The disagreement list shows every change.
 
 The second judgement measures the judge on run 1's outputs only, and one repeat per eval, so treat a small judge gap as an indication, not a proof.
 

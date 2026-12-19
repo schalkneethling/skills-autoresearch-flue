@@ -260,6 +260,22 @@ test("the calibrate command runs through the Flue runtime and prints a compact s
       "Calibration complete: gap 0.055; judge gap 0.020; suggested noise_margin 0.032; model calls 14; " +
         "observed cost $0.6100; results /tmp/project/workspace/calibration"
     );
+
+    // A calibration at the ceiling must not present its zero gap as a measurement.
+    stdout.mockClear();
+    const ceiling = vi.fn(async () => ({
+      ...result,
+      gap: 0,
+      judgeGap: 0,
+      suggestedNoiseMargin: 0,
+      atCeiling: true
+    })) as unknown as NonNullable<FlueRunnerDependencies["withRuntime"]>;
+    await runFlueCommand(["calibrate", "--project", fixtureProject, "--no-run-log"], { withRuntime: ceiling });
+    const ceilingOutput = stdout.mock.calls.flat().join("");
+    expect(ceilingOutput).toContain(
+      "Calibration complete: every run scored the maximum, so noise was not measured; model calls 14"
+    );
+    expect(ceilingOutput).not.toContain("suggested noise_margin");
   } finally {
     stdout.mockRestore();
     stderr.mockRestore();

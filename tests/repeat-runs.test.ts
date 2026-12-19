@@ -216,6 +216,18 @@ test("an eval may not be named after the repeat-runs directory", async () => {
   await expect(loadProject(root)).rejects.toThrow('Eval id "repeat-runs" is reserved');
 });
 
+test("a project rejects eval ids that would write outside the run's own output directory", async () => {
+  for (const id of ["../../baseline/notes-001", "..", "./notes-001", "nested/../../escape", "/tmp/notes-001"]) {
+    const root = await tempProject();
+    await writeFixture(root, syntheticConfig, { evals: [{ ...syntheticEvals.evals[0], id }] });
+    await expect(loadProject(root)).rejects.toThrow(/cannot be used as a directory name inside the output directory/u);
+  }
+  // Dots inside a name are not path segments.
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, { evals: [{ ...syntheticEvals.evals[0], id: "notes.v1..draft" }] });
+  await expect(loadProject(root)).resolves.toBeTruthy();
+});
+
 test("a single-run baseline writes the same artifacts as before repeat runs existed", async () => {
   const root = await tempProject();
   await writeFixture(root, syntheticConfig, twoEvals);

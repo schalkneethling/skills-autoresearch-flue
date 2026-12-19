@@ -212,6 +212,7 @@ type FlueCalibrationResult = {
   gap: number;
   judgeGap: number;
   suggestedNoiseMargin: number;
+  atCeiling: boolean;
   runLogPath?: string;
   cost: FlueWorkflowResult["cost"];
   events: string[];
@@ -241,6 +242,7 @@ async function runCalibratePayload(
       gap: result.report.overall.gap,
       judgeGap: result.report.judge.gap,
       suggestedNoiseMargin: result.report.suggestedNoiseMargin,
+      atCeiling: result.report.atCeiling,
       ...(runLogPath && { runLogPath }),
       cost: result.cost,
       events: result.events.map((event) => event.type)
@@ -613,10 +615,13 @@ export function formatQuietResult(output: string): string | undefined {
     const result = JSON.parse(output.slice(jsonStart)) as QuietResult;
     if (isQuietCalibrationResult(result)) {
       const observedCost = result.cost?.actual?.costUsd;
+      const measurement = result.atCeiling
+        ? "every run scored the maximum, so noise was not measured"
+        : `gap ${result.gap?.toFixed(3) ?? "unknown"}; ` +
+          `judge gap ${result.judgeGap?.toFixed(3) ?? "unknown"}; ` +
+          `suggested noise_margin ${result.suggestedNoiseMargin ?? "unknown"}`;
       return (
-        `Calibration complete: gap ${result.gap?.toFixed(3) ?? "unknown"}; ` +
-        `judge gap ${result.judgeGap?.toFixed(3) ?? "unknown"}; ` +
-        `suggested noise_margin ${result.suggestedNoiseMargin ?? "unknown"}; ` +
+        `Calibration complete: ${measurement}; ` +
         `model calls ${result.cost?.actual?.totalCalls ?? "unknown"}` +
         (observedCost === undefined ? "" : `; observed cost $${observedCost.toFixed(4)}`) +
         `; results ${result.calibrationDir}`
