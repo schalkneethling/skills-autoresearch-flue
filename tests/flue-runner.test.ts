@@ -218,9 +218,73 @@ test("Flue runner rejects options that do not apply to evaluate, and --label els
   expect(() => parseRunnerArgs(["--payload", "{}", "--label", "x"])).toThrow(/either/u);
 });
 
+test("Flue runner builds a calibrate payload and checks --runs", () => {
+  expect(parseRunnerArgs(["calibrate", "--project", "/tmp/project"])).toEqual({
+    verbose: false,
+    writeRunLog: true,
+    workflow: "calibrate",
+    payload: { projectRoot: "/tmp/project", sessionId: "project-calibrate" }
+  });
+  expect(
+    parseRunnerArgs(["calibrate", "--project", "/tmp/project", "--runs", "5", "--budget-usd", "2"]).payload
+  ).toEqual({ projectRoot: "/tmp/project", sessionId: "project-calibrate", runs: 5, budgetUsd: 2 });
+
+  expect(() => parseRunnerArgs(["calibrate", "--runs", "many"])).toThrow(/--runs must be a whole number/u);
+  expect(() => parseRunnerArgs(["calibrate", "--runs", "2.5"])).toThrow(/--runs must be a whole number/u);
+  expect(() => parseRunnerArgs(["baseline", "--runs", "3"])).toThrow(/--runs applies only to calibrate/u);
+  expect(() => parseRunnerArgs(["calibrate", "--seed-skill", "/tmp/skill"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["calibrate", "--resume"])).toThrow(/research-only/u);
+  expect(() => parseRunnerArgs(["calibrate", "--skill", "/tmp/skill"])).toThrow(/determinize-only/u);
+  expect(() => parseRunnerArgs(["--payload", "{}", "--runs", "3"])).toThrow(/either/u);
+});
+
+test("the calibrate command runs through the Flue runtime and prints a compact summary", async () => {
+  const result = {
+    calibrationDir: "/tmp/project/workspace/calibration",
+    gap: 0.055,
+    judgeGap: 0.02,
+    suggestedNoiseMargin: 0.032,
+    cost: { actual: { totalCalls: 14, costUsd: 0.61 } },
+    events: ["calibration-completed"]
+  };
+  const runtime = vi.fn(async () => result) as unknown as NonNullable<FlueRunnerDependencies["withRuntime"]>;
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+  try {
+    await expect(
+      runFlueCommand(["calibrate", "--project", fixtureProject, "--no-run-log"], { withRuntime: runtime })
+    ).resolves.toBe(0);
+    expect(runtime).toHaveBeenCalledTimes(1);
+    expect(stdout.mock.calls.flat().join("")).toContain(
+      "Calibration complete: gap 0.055; judge gap 0.020; suggested noise_margin 0.032; model calls 14; " +
+        "observed cost $0.6100; results /tmp/project/workspace/calibration"
+    );
+
+    // A calibration at the ceiling must not present its zero gap as a measurement.
+    stdout.mockClear();
+    const ceiling = vi.fn(async () => ({
+      ...result,
+      gap: 0,
+      judgeGap: 0,
+      suggestedNoiseMargin: 0,
+      atCeiling: true
+    })) as unknown as NonNullable<FlueRunnerDependencies["withRuntime"]>;
+    await runFlueCommand(["calibrate", "--project", fixtureProject, "--no-run-log"], { withRuntime: ceiling });
+    const ceilingOutput = stdout.mock.calls.flat().join("");
+    expect(ceilingOutput).toContain(
+      "Calibration complete: every run scored the maximum, so noise was not measured; model calls 14"
+    );
+    expect(ceilingOutput).not.toContain("suggested noise_margin");
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+  }
+});
+
 test("Flue runner rejects ambiguous modes and invalid concise overrides", () => {
-  expect(() => parseRunnerArgs([])).toThrow(/baseline, evaluate, smoke, research, or determinize/u);
-  expect(() => parseRunnerArgs(["unknown"])).toThrow(/baseline, evaluate, smoke, research, or determinize/u);
+  expect(() => parseRunnerArgs([])).toThrow(/baseline, calibrate, evaluate, smoke, research, or determinize/u);
+  expect(() => parseRunnerArgs(["unknown"])).toThrow(/baseline, calibrate, evaluate, smoke, research, or determinize/u);
   expect(() => parseRunnerArgs(["research", "--payload", "{}"])).toThrow(/either/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd=-1"])).toThrow(/non-negative/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd", ""])).toThrow(/non-negative/u);

@@ -1,5 +1,5 @@
 import { lstat, mkdir, readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { resolveContainedPath } from "./contained-path.js";
 import { EvalCasesFile, EvalCasesFileSchema, ProjectConfig, ProjectConfigSchema, parseWithSchema } from "./schemas.js";
 import { loadRoleInstructions, RoleInstructions } from "./flue-roles.js";
@@ -45,6 +45,7 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
 
   const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
   assertNoReservedEvalIds(evals);
+  assertEvalIdsStayInOutputDirectory(evals);
   await assertDeclaredInputFilesExist(join(root, "input"), evals);
 
   return {
@@ -80,6 +81,22 @@ function assertNoReservedEvalIds(evals: EvalCasesFile): void {
     throw new Error(
       `Eval id "${REPEAT_RUNS_DIRECTORY}" is reserved: the harness keeps repeat runs in a directory of that name. Rename the eval.`
     );
+  }
+}
+
+/**
+ * Every command writes an eval's output to `<output root>/<eval id>/`. An id
+ * that is absolute or holds a `.` or `..` segment would resolve somewhere
+ * else, for example `../baseline/notes-001` into another run's results.
+ */
+function assertEvalIdsStayInOutputDirectory(evals: EvalCasesFile): void {
+  for (const { id } of evals.evals) {
+    if (isAbsolute(id) || id.split(/[\\/]/u).some((segment) => segment === "." || segment === "..")) {
+      throw new Error(
+        `Eval id "${id}" cannot be used as a directory name inside the output directory: ` +
+          'it is absolute or contains a "." or ".." path segment. Rename the eval.'
+      );
+    }
   }
 }
 
