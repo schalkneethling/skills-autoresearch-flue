@@ -46,6 +46,7 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
 
   const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
   assertNoReservedEvalIds(evals);
+  assertUniqueEvalIds(evals);
   assertEvalIdsStayInOutputDirectory(evals);
   assertUsableSplit(config, evals);
   await assertDeclaredInputFilesExist(join(root, "input"), evals);
@@ -83,6 +84,22 @@ function assertNoReservedEvalIds(evals: EvalCasesFile): void {
     throw new Error(
       `Eval id "${REPEAT_RUNS_DIRECTORY}" is reserved: the harness keeps repeat runs in a directory of that name. Rename the eval.`
     );
+  }
+}
+
+/**
+ * An eval id names the eval's output directory and matches its scores across
+ * runs, and it decides which evals the researcher may see. Two evals with one
+ * id would share all three, so a test eval could reach the researcher under a
+ * train eval's id.
+ */
+function assertUniqueEvalIds(evals: EvalCasesFile): void {
+  const seen = new Set<string>();
+  for (const { id } of evals.evals) {
+    if (seen.has(id)) {
+      throw new Error(`Eval id "${id}" is used by more than one eval. Give every eval its own id.`);
+    }
+    seen.add(id);
   }
 }
 

@@ -471,7 +471,7 @@ test("quiet result formatting preserves autoresearch and determinization summari
     )
   ).toBe(
     "Run complete: score 0.700 (train 0.800, test 0.600); iterations 3; " +
-      "train rose and test did not in iteration 1, 2; model calls 30; " +
+      "train rose without a matching test gain in iteration 1, 2; model calls 30; " +
       "best skill /tmp/project/workspace/iterations/3/skill"
   );
   expect(

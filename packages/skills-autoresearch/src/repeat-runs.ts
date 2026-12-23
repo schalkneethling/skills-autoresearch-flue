@@ -218,6 +218,12 @@ function rose(candidate: RunStats, baseline: RunStats, noiseMargin: number): boo
   return gain > SCORE_EPSILON && gain >= noiseMargin - SCORE_EPSILON;
 }
 
+/** With test evals, the first set whose score did not rise, or undefined when both rose or there is no split. */
+function setNotAhead(baseline: RunSummary, candidate: RunSummary, noiseMargin: number): SplitName | undefined {
+  if (!baseline.splits || !candidate.splits) return undefined;
+  return SPLIT_NAMES.find((set) => !rose(candidate.splits![set].stats, baseline.splits![set].stats, noiseMargin));
+}
+
 /**
  * Why an iteration was not accepted.
  * - `regressed`: an eval, train or test, fell below its baseline score.
@@ -232,6 +238,12 @@ export interface IterationDecision {
   accepted: boolean;
   regressions: ScoreRegression[];
   rejection?: IterationRejection;
+  /**
+   * With test evals: the set whose score did not rise, train being checked
+   * first. It is set even when the rejection is `regressed`, so a train gain
+   * that the test evals do not share is always reported.
+   */
+  notAhead?: SplitName;
   /** The score that picks the best iteration and is checked against `target_score`. See `selectionScore`. */
   score: number;
 }
@@ -258,17 +270,17 @@ export function selectionScore(summary: Pick<RunSummary, "stats" | "splits">): n
 export function decideIteration(baseline: RunSummary, candidate: RunSummary, noiseMargin = 0): IterationDecision {
   const regressions = findScoreRegressions(baseline.stats, candidate.stats, noiseMargin);
   const score = selectionScore(candidate);
+  const notAhead = setNotAhead(baseline, candidate, noiseMargin);
   const reject = (rejection: IterationRejection): IterationDecision => ({
     accepted: false,
     regressions,
     rejection,
+    ...(notAhead && { notAhead }),
     score
   });
   if (regressions.length > 0) return reject("regressed");
   if (baseline.splits && candidate.splits) {
-    if (!rose(candidate.splits.train.stats, baseline.splits.train.stats, noiseMargin)) return reject("train-not-ahead");
-    if (!rose(candidate.splits.test.stats, baseline.splits.test.stats, noiseMargin)) return reject("test-not-ahead");
-    return { accepted: true, regressions, score };
+    return notAhead ? reject(`${notAhead}-not-ahead`) : { accepted: true, regressions, score };
   }
   return beatsBaseline(candidate.stats, baseline.stats, noiseMargin)
     ? { accepted: true, regressions, score }

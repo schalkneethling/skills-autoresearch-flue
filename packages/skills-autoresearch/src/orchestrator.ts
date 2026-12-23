@@ -114,10 +114,10 @@ export type RunEvent =
     }
   | {
       /**
-       * The project has test evals, and this iteration is not accepted because
-       * one of the two scores did not rise. `test-not-ahead` means the train
-       * score rose and the test score did not: the change helps only the evals
-       * the researcher saw.
+       * The project has test evals, and one of this iteration's two scores did
+       * not rise by the noise margin, so it is not accepted. `test-not-ahead`
+       * means the train score rose and the test score did not follow. It is
+       * emitted even when the iteration was already rejected for a regression.
        */
       type: "iteration-rejected-by-split";
       iteration: number;
@@ -174,6 +174,8 @@ export interface IterationResult {
   splits?: Record<SplitName, SetSummary>;
   /** Why the iteration was not accepted. Absent when it was. */
   rejection?: IterationRejection;
+  /** With test evals: the set whose score did not rise. Set even when the rejection is `regressed`. */
+  notAhead?: SplitName;
 }
 
 export interface OrchestratorResult {
@@ -790,19 +792,16 @@ async function runResearchIterations(
       stats: candidate.stats,
       regressions,
       ...(candidate.splits && { splits: candidate.splits }),
-      ...(decision.rejection && { rejection: decision.rejection })
+      ...(decision.rejection && { rejection: decision.rejection }),
+      ...(decision.notAhead && { notAhead: decision.notAhead })
     };
     iterations.push(result);
     emit({ type: "iteration-scored", iteration, scores: scores.length, aggregate, stats: candidate.stats });
-    if (
-      baseline.splits &&
-      candidate.splits &&
-      (decision.rejection === "train-not-ahead" || decision.rejection === "test-not-ahead")
-    ) {
+    if (baseline.splits && candidate.splits && decision.notAhead) {
       emit({
         type: "iteration-rejected-by-split",
         iteration,
-        reason: decision.rejection,
+        reason: `${decision.notAhead}-not-ahead`,
         train: {
           baseline: baseline.splits.train.stats.overall.mean,
           candidate: candidate.splits.train.stats.overall.mean
@@ -834,7 +833,7 @@ async function runResearchIterations(
       } else if (!accepted) {
         // Stopping here would end the run on a skill that is not measurably better than no skill.
         // With test evals, `iteration-rejected-by-split` above has already said which score did not rise.
-        if (!candidate.splits) {
+        if (!decision.notAhead) {
           emit({
             type: "target-score-within-noise-of-baseline",
             iteration,

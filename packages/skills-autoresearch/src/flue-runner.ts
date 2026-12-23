@@ -307,7 +307,7 @@ function toFlueWorkflowResult(result: OrchestratorResult, runLogPath?: string): 
       trainScore: result.aggregate.splits.train.normalizedScore,
       testScore: result.aggregate.splits.test.normalizedScore,
       overfitIterations: result.iterations
-        .filter((iteration) => iteration.rejection === "test-not-ahead")
+        .filter((iteration) => iteration.notAhead === "test")
         .map((iteration) => iteration.iteration)
     }),
     bestSkillDir: result.bestIteration?.skillDir,
@@ -657,7 +657,7 @@ export function formatQuietResult(output: string): string | undefined {
         : ` (train ${result.trainScore.toFixed(3)}, test ${result.testScore.toFixed(3)})`;
     const score = `${result.normalizedScore?.toFixed(3) ?? "unknown"}${sets}`;
     const overfit = result.overfitIterations?.length
-      ? `; train rose and test did not in iteration ${result.overfitIterations.join(", ")}`
+      ? `; train rose without a matching test gain in iteration ${result.overfitIterations.join(", ")}`
       : "";
     const iterations = `${result.completedIterations ?? "unknown"}${overfit}`;
     const calls = result.cost?.actual?.totalCalls ?? "unknown";

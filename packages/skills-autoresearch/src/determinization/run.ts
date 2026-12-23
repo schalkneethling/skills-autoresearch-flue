@@ -189,17 +189,23 @@ async function selectBestIteration(projectRoot: string, config: ProjectConfig): 
     try {
       const summary = JSON.parse(await readFile(join(iterationsDir, entry.name, "summary.json"), "utf8")) as {
         overall?: { normalizedScore?: unknown };
+        splits?: { test?: { normalizedScore?: unknown } };
       };
-      const summaryScore = summary.overall?.normalizedScore;
-      if (typeof summaryScore !== "number" || !Number.isFinite(summaryScore)) continue;
+      const overallScore = summary.overall?.normalizedScore;
+      if (!isScore(overallScore)) continue;
       const stats = await readRunStats(join(iterationsDir, entry.name), config, split);
       if (stats === "incomplete") continue;
-      // Without scores on both sides there is nothing to compare, so the summary's score alone decides.
-      let score = summaryScore;
+      let score: number;
       if (stats !== "unscored" && baseline !== "unscored") {
         const decision = decideIteration(baseline, stats, noiseMargin(config));
         if (!decision.accepted) continue;
         score = decision.score;
+      } else {
+        // Without scores on both sides there is nothing to compare, so the summary alone decides. With test evals
+        // the research run ranks by the test score, so a summary that does not record one cannot be ranked.
+        const summaryScore = split ? summary.splits?.test?.normalizedScore : overallScore;
+        if (!isScore(summaryScore)) continue;
+        score = summaryScore;
       }
       candidates.push({ iteration, score, dir });
     } catch (error) {
@@ -213,6 +219,10 @@ async function selectBestIteration(projectRoot: string, config: ProjectConfig): 
     if (replacesBest(candidate.score, best?.score, noiseMargin(config), config.target_score)) best = candidate;
   }
   return best?.dir;
+}
+
+function isScore(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 /** The project's train and test evals, or undefined when it has no test eval or no eval file. */

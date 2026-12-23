@@ -413,12 +413,14 @@ With a split, these rules replace the ones in [Scoring Noise](#scoring-noise):
 
 The test score decides because the researcher tuned the skill against the train evals, so the train score is no longer independent evidence.
 
-An iteration whose train score rose while its test score did not is reported as a warning, and the final line of the run names it:
+An iteration whose train score rose while its test score did not rise by `noise_margin` is reported as a warning, and the final line of the run names it. The warning appears even when the iteration was already rejected for a regressed eval:
 
 ```text
 Iteration 1 not accepted: the train score rose (0.400 to 0.800) and the test score did not rise (0.400 to 0.400). The change helps only the evals the researcher saw
-Run complete: score 0.700 (train 0.800, test 0.600); iterations 2; train rose and test did not in iteration 1; model calls 20; best skill ...
+Run complete: score 0.700 (train 0.800, test 0.600); iterations 2; train rose without a matching test gain in iteration 1; model calls 20; best skill ...
 ```
+
+When the test score rose by less than the margin, the warning says so, because a small gain on unseen evals is weak evidence, not no gain.
 
 Every `summary.json` gains a `splits` object with the two scores and the eval ids in each set:
 
@@ -434,6 +436,7 @@ Things to know before you split:
 - **Choose the test evals at random**, not by hand, so they are not the easy ones or the hard ones. Roughly a third of the evals is a reasonable start.
 - **A small test set is noisy.** One eval that moves by chance moves the test score a long way. Run [`calibrate`](#measure-scoring-noise): it reports the gap of each set, and its suggested `noise_margin` covers the wider one. If that margin is larger than any gain you expect, add test evals or raise `runs_per_eval`.
 - **A set at its maximum cannot rise.** When the baseline's train score or test score leaves no room to rise by `noise_margin`, the run warns before the first iteration that no iteration can be accepted.
+- **Every eval needs its own id.** The project fails to load when two evals share one, because the id decides which evals the researcher may see.
 - **Every track needs a train eval.** The project fails to load when every eval is a test eval, or when every eval of one track is, because the researcher would be asked to improve a task it never sees.
 - **`evals/rubric.md` and `reference/` are shared.** The researcher reads both, so do not describe a test eval in them. The researcher's copy of `eval-cases.json` lists the train evals only. Any other file in `evals/` is copied as it is.
 - **Changing the split changes a research run's inputs.** `--resume` refuses to continue a research run across the change. An existing baseline stays usable with `--with-baseline`, because an eval's score does not depend on its set.

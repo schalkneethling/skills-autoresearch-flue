@@ -399,14 +399,24 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
       const moved = (scores: { baseline: number; candidate: number }) =>
         `${scores.baseline.toFixed(3)} to ${scores.candidate.toFixed(3)}`;
       const margin = event.noiseMargin > 0 ? ` by the noise margin of ${event.noiseMargin}` : "";
+      if (event.reason === "train-not-ahead") {
+        return {
+          level: "warn",
+          message:
+            `Iteration ${event.iteration} not accepted: the train score did not rise${margin} ` +
+            `(${moved(event.train)}; test ${moved(event.test)})`
+        };
+      }
+      // A test score that rose by less than the margin is weak evidence, which is not the same as no gain.
+      const testRose = event.test.candidate > event.test.baseline;
       return {
         level: "warn",
         message:
-          event.reason === "test-not-ahead"
-            ? `Iteration ${event.iteration} not accepted: the train score rose (${moved(event.train)}) and the test ` +
-              `score did not rise${margin} (${moved(event.test)}). The change helps only the evals the researcher saw`
-            : `Iteration ${event.iteration} not accepted: the train score did not rise${margin} ` +
-              `(${moved(event.train)}; test ${moved(event.test)})`
+          `Iteration ${event.iteration} not accepted: the train score rose (${moved(event.train)}) and the test score ` +
+          (testRose
+            ? `rose by less than the noise margin of ${event.noiseMargin} (${moved(event.test)}). ` +
+              "The gain on evals the researcher has not seen is within noise"
+            : `did not rise (${moved(event.test)}). The change helps only the evals the researcher saw`)
       };
     }
     case "research-loop-ready":

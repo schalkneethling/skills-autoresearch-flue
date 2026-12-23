@@ -328,6 +328,28 @@ test("post-run selection with test evals skips an overfit iteration and ranks by
 
   expect(result.selectedSkillSource).toBe("best_iteration");
   expect(result.selectedSkillDir).toBe(join(root, "workspace", "iterations", "3", "skill"));
+
+  // Without score files only the summaries remain, and selection ranks them by their recorded test score.
+  await rm(join(root, "workspace", "baseline"), { recursive: true });
+  for (const [iteration, overall, test] of [
+    [1, 0.75, 0.5],
+    [2, 0.65, 0.8],
+    [3, 0.6, 0.6]
+  ] as const) {
+    const iterationDir = join(root, "workspace", "iterations", String(iteration));
+    for (const index of [0, 1, 2, 3]) await rm(join(iterationDir, `scores-${index}.json`));
+    await writeFile(
+      join(iterationDir, "summary.json"),
+      JSON.stringify({ overall: { normalizedScore: overall }, splits: { test: { normalizedScore: test } } })
+    );
+  }
+  const summaryOnly = await runDeterminizationReport({
+    projectRoot: root,
+    catalogRoot,
+    outputRoot: await tempProject("det-selection-split-summary-output-"),
+    transport: new StaticDeterminizationTransport({ schema_version: "1.0.0", opportunities: [] })
+  });
+  expect(summaryOnly.selectedSkillDir).toBe(join(root, "workspace", "iterations", "2", "skill"));
 });
 
 test("post-run selection compares the means of repeated runs and skips an iteration with a missing run", async () => {

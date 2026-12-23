@@ -151,6 +151,15 @@ test("a project fails to load when the split leaves the researcher no train eval
   await expect(loadProject(usable)).resolves.toBeTruthy();
 });
 
+test("a project fails to load when two evals share an id, so a test eval cannot hide behind a train eval's id", async () => {
+  const root = await tempProject();
+  await writeFixture(root, syntheticConfig, {
+    evals: [syntheticEvals.evals[0], { ...syntheticEvals.evals[0], title: "HELD-OUT", split: "test" }]
+  });
+
+  await expect(loadProject(root)).rejects.toThrow('Eval id "notes-001" is used by more than one eval');
+});
+
 test("a summary records the train score and the test score beside the overall score", () => {
   const result = summary([0.4, 0.8, 0.2, 0.4]);
 
@@ -188,6 +197,47 @@ test("an iteration is accepted only when the train score and the test score both
   const regressed = decideIteration(baseline, summary([0.9, 0.9, 1, 0.3]));
   expect(regressed).toMatchObject({ accepted: false, rejection: "regressed" });
   expect(regressed.regressions.map((regression) => regression.evalId)).toEqual(["held-out-004"]);
+});
+
+test("a train gain the test evals do not share is reported even when an eval regressed", () => {
+  const baseline = summary([0.4, 0.4, 0.4, 0.4]);
+  // Train rose. The test mean stayed at 0.4, and one test eval fell from 0.4 to 0.2.
+  const decision = decideIteration(baseline, summary([0.8, 0.8, 0.6, 0.2]));
+
+  expect(decision).toMatchObject({ accepted: false, rejection: "regressed", notAhead: "test" });
+  // An accepted iteration and a project without a split name no set.
+  expect(decideIteration(baseline, summary([0.8, 0.8, 0.6, 0.6])).notAhead).toBeUndefined();
+  const plain = (total: number) => summarizeRuns(syntheticConfig, [runOf({ "notes-001": total })]);
+  expect(decideIteration(plain(0.5), plain(0.4)).notAhead).toBeUndefined();
+});
+
+test("the warning separates a test score that did not rise from one that rose by less than the margin", () => {
+  const event = {
+    type: "iteration-rejected-by-split",
+    iteration: 2,
+    reason: "test-not-ahead",
+    train: { baseline: 0.4, candidate: 0.8 },
+    noiseMargin: 0.1
+  } as const;
+
+  expect(formatEvent({ ...event, test: { baseline: 0.4, candidate: 0.45 } }).message).toBe(
+    "Iteration 2 not accepted: the train score rose (0.400 to 0.800) and the test score rose by less than the " +
+      "noise margin of 0.1 (0.400 to 0.450). The gain on evals the researcher has not seen is within noise"
+  );
+  expect(formatEvent({ ...event, test: { baseline: 0.4, candidate: 0.4 } }).message).toBe(
+    "Iteration 2 not accepted: the train score rose (0.400 to 0.800) and the test score did not rise " +
+      "(0.400 to 0.400). The change helps only the evals the researcher saw"
+  );
+  expect(
+    formatEvent({
+      ...event,
+      reason: "train-not-ahead",
+      train: { baseline: 0.4, candidate: 0.4 },
+      test: { baseline: 0.4, candidate: 0.8 }
+    }).message
+  ).toBe(
+    "Iteration 2 not accepted: the train score did not rise by the noise margin of 0.1 (0.400 to 0.400; test 0.400 to 0.800)"
+  );
 });
 
 test("with a noise margin each set must rise by the margin or more", () => {

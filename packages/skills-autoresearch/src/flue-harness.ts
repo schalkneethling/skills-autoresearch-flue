@@ -24,7 +24,7 @@ export type FlueWorkflowResult = {
   /** Present when the project has test evals: the two scores of the skill `normalizedScore` describes. */
   trainScore?: number;
   testScore?: number;
-  /** Iterations whose train score rose while the test score did not. */
+  /** Iterations whose train score rose while the test score did not rise by the noise margin. */
   overfitIterations?: number[];
   bestSkillDir?: string;
   runLogPath?: string;
