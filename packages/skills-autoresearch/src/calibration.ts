@@ -8,6 +8,7 @@ import {
   ModelRunCostSummary,
   ModelRunCostTracker
 } from "./cost.js";
+import { evalSplit, SplitName } from "./eval-split.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { persistEvalScore, type RunEvent } from "./orchestrator.js";
 import { loadProject } from "./project.js";
@@ -20,7 +21,10 @@ import {
   repeatRunScoreDir,
   RunStats,
   runsPerEval,
-  summarizeRuns
+  SetNoise,
+  splitNoise,
+  summarizeRuns,
+  widestGap
 } from "./repeat-runs.js";
 import { inspectProducerArtifact } from "./resume.js";
 import { EvalAgent, EvalRunRequest, judgeEval, runEval, runWithConcurrency } from "./runner.js";
@@ -75,7 +79,14 @@ export interface CalibrationReport {
   /** `runs_per_eval` and `noise_margin` as the project configures them, which the suggestion is for. */
   runsPerEval: number;
   noiseMargin: number;
+  /**
+   * The margin for `runsPerEval`. When the project has test evals it covers
+   * the wider of the two sets' gaps, because the margin is applied to the
+   * train score and to the test score separately.
+   */
   suggestedNoiseMargin: number;
+  /** Present when the project has test evals: how far each set's score moved between runs. */
+  splits?: Record<SplitName, SetNoise>;
   /**
    * Every run scored the maximum. The score cannot move up, so a gap of 0 here
    * says the evals are too easy to measure anything, not that scoring is steady.
@@ -144,7 +155,7 @@ export async function calibrateNoise(options: CalibrateNoiseOptions): Promise<Ca
   }
   const rejudged = await rejudgeFirstRun();
 
-  const { stats } = summarizeRuns(project.config, runs);
+  const { stats, splits } = summarizeRuns(project.config, runs, evalSplit(project.evals));
   const firstNormalizedScore = stats.overall.normalizedScores[0];
   const secondNormalizedScore = aggregateScores(project.config, rejudged).overall.normalizedScore;
   const configuredRuns = runsPerEval(project.config);
@@ -161,7 +172,8 @@ export async function calibrateNoise(options: CalibrateNoiseOptions): Promise<Ca
     },
     runsPerEval: configuredRuns,
     noiseMargin: noiseMargin(project.config),
-    suggestedNoiseMargin: noiseMarginForGap(stats.overall.gap, configuredRuns),
+    suggestedNoiseMargin: noiseMarginForGap(widestGap(stats, splits), configuredRuns),
+    ...(splits && { splits: splitNoise(splits) }),
     atCeiling: !scoresDiffer(stats.overall.lowest, 1)
   };
   await writeJson(join(calibrationDir, "summary.json"), report);

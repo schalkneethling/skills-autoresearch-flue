@@ -10,6 +10,8 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Reject eval ids that are absolute or contain a `.` or `..` path segment, because they place eval output outside the run's own directory.
 - Add the `calibrate` command, which measures scoring noise into `workspace/calibration/` without touching the baseline, judges run 1 a second time to measure the judge alone, and suggests a `noise_margin`.
 - Report the scoring noise that a repeated baseline measures (lowest, highest, gap) with a suggested `noise_margin`, and warn before research when noise is unmeasured or wider than the room left to `target_score`.
+- Add the optional `split` eval field. An eval marked `"split": "test"` is held out of research: the researcher never sees it or its scores, an iteration is accepted only when the train score and the test score both rise, and the test score picks the best iteration and is checked against `target_score`.
+- Fix two acceptance comparisons that depended on floating-point error when a gain equals `noise_margin` exactly.
 - Add the optional `verifier` config field, a deterministic check that can cap an eval's score.
 - Add the optional `input_files` eval field, which limits the input files a producer and judge see.
 - Record a run manifest of input fingerprints, which `--resume` checks before continuing a run.

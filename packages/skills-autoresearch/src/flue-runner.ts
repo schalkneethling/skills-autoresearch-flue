@@ -303,6 +303,13 @@ function toFlueWorkflowResult(result: OrchestratorResult, runLogPath?: string): 
   return {
     completedIterations: result.completedIterations,
     normalizedScore: result.aggregate.overall.normalizedScore,
+    ...(result.aggregate.splits && {
+      trainScore: result.aggregate.splits.train.normalizedScore,
+      testScore: result.aggregate.splits.test.normalizedScore,
+      overfitIterations: result.iterations
+        .filter((iteration) => iteration.rejection === "test-not-ahead")
+        .map((iteration) => iteration.iteration)
+    }),
     bestSkillDir: result.bestIteration?.skillDir,
     ...(runLogPath && { runLogPath }),
     cost: result.cost,
@@ -644,8 +651,15 @@ export function formatQuietResult(output: string): string | undefined {
         (determinizationCost?.costUsd === undefined ? "" : `; observed cost $${determinizationCost.costUsd.toFixed(4)}`)
       );
     }
-    const score = result.normalizedScore?.toFixed(3) ?? "unknown";
-    const iterations = result.completedIterations ?? "unknown";
+    const sets =
+      result.trainScore === undefined || result.testScore === undefined
+        ? ""
+        : ` (train ${result.trainScore.toFixed(3)}, test ${result.testScore.toFixed(3)})`;
+    const score = `${result.normalizedScore?.toFixed(3) ?? "unknown"}${sets}`;
+    const overfit = result.overfitIterations?.length
+      ? `; train rose and test did not in iteration ${result.overfitIterations.join(", ")}`
+      : "";
+    const iterations = `${result.completedIterations ?? "unknown"}${overfit}`;
     const calls = result.cost?.actual?.totalCalls ?? "unknown";
     return (
       `Run complete: score ${score}; iterations ${iterations}; model calls ${calls}` +

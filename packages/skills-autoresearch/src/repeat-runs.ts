@@ -1,6 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { aggregateScores, AggregateReport } from "./aggregate.js";
+import { EvalSplit, onlySet, SPLIT_NAMES, SplitName } from "./eval-split.js";
 import { REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
 import { EvalScore, ProjectConfig } from "./schemas.js";
 
@@ -37,7 +38,10 @@ export interface RunStats {
  * as before repeat runs existed. With more, every score in it is a mean across
  * runs, and `repeat_runs` records the individual runs and their spread.
  */
-export type PhaseSummary = AggregateReport & { repeat_runs?: RunStats };
+export type PhaseSummary = AggregateReport & { repeat_runs?: RunStats; splits?: Record<SplitName, SplitScore> };
+
+/** One set's score in `summary.json`: the numbers of `overall` for that set's evals alone, and which evals they were. */
+export type SplitScore = AggregateReport["overall"] & { evalIds: string[] };
 
 /**
  * `summary` as the harness wrote it before `repeat_runs.overall` recorded
@@ -51,7 +55,12 @@ export function withoutNoiseRange(summary: PhaseSummary): PhaseSummary {
   return { ...summary, repeat_runs: { ...summary.repeat_runs, overall } };
 }
 
-export interface RunSummary {
+export interface RunSummary extends SetSummary {
+  /** Present when the project has test evals: each set summarized as if it were the whole eval set. */
+  splits?: Record<SplitName, SetSummary>;
+}
+
+export interface SetSummary {
   summary: PhaseSummary;
   stats: RunStats;
 }
@@ -92,8 +101,35 @@ export function computeRunStats(config: ProjectConfig, runs: EvalScore[][]): Run
   return summarizeRuns(config, runs).stats;
 }
 
-/** Aggregates the mean score of every eval, and attaches the per-run detail when there was more than one run. */
-export function summarizeRuns(config: ProjectConfig, runs: EvalScore[][]): RunSummary {
+/**
+ * Aggregates the mean score of every eval, and attaches the per-run detail
+ * when there was more than one run. With a `split`, it also summarizes the
+ * train evals and the test evals on their own and records both scores in the
+ * summary.
+ */
+export function summarizeRuns(config: ProjectConfig, runs: EvalScore[][], split?: EvalSplit): RunSummary {
+  const whole = summarizeSet(config, runs);
+  if (!split) return whole;
+  const summarize = (set: SplitName): SetSummary =>
+    summarizeSet(
+      config,
+      runs.map((run) => onlySet(run, split, set, (score) => score.eval_id))
+    );
+  const splits = { train: summarize("train"), test: summarize("test") };
+  return {
+    summary: {
+      ...whole.summary,
+      splits: {
+        train: { ...splits.train.summary.overall, evalIds: split.train },
+        test: { ...splits.test.summary.overall, evalIds: split.test }
+      }
+    },
+    stats: whole.stats,
+    splits
+  };
+}
+
+function summarizeSet(config: ProjectConfig, runs: EvalScore[][]): SetSummary {
   const [first, ...rest] = runs;
   if (!first) {
     throw new Error("Cannot summarize runs: no run was scored");
@@ -168,7 +204,75 @@ export function findScoreRegressions(baseline: RunStats, candidate: RunStats, no
  */
 export function beatsBaseline(candidate: RunStats, baseline: RunStats, noiseMargin = 0): boolean {
   if (noiseMargin === 0 && candidate.runs === 1 && baseline.runs === 1) return true;
-  return candidate.overall.mean - baseline.overall.mean >= noiseMargin;
+  // The tolerance keeps a gain that equals the margin, such as 0.8 to 0.9 against 0.1, from failing on floating-point error.
+  return candidate.overall.mean - baseline.overall.mean >= noiseMargin - SCORE_EPSILON;
+}
+
+/**
+ * Whether one set's score rose: it is ahead of the baseline at all, and by the
+ * margin or more. Unlike `beatsBaseline`, a tie never counts, because a set
+ * that did not move is no evidence that a change helped it.
+ */
+function rose(candidate: RunStats, baseline: RunStats, noiseMargin: number): boolean {
+  const gain = candidate.overall.mean - baseline.overall.mean;
+  return gain > SCORE_EPSILON && gain >= noiseMargin - SCORE_EPSILON;
+}
+
+/**
+ * Why an iteration was not accepted.
+ * - `regressed`: an eval, train or test, fell below its baseline score.
+ * - `not-ahead-of-baseline`: no split, and the overall score is not ahead by the margin.
+ * - `train-not-ahead`: the train score did not rise.
+ * - `test-not-ahead`: the train score rose and the test score did not, so the
+ *   change helps only the evals the researcher saw. That is overfitting.
+ */
+export type IterationRejection = "regressed" | "not-ahead-of-baseline" | "train-not-ahead" | "test-not-ahead";
+
+export interface IterationDecision {
+  accepted: boolean;
+  regressions: ScoreRegression[];
+  rejection?: IterationRejection;
+  /** The score that picks the best iteration and is checked against `target_score`. See `selectionScore`. */
+  score: number;
+}
+
+/**
+ * The score that picks the best iteration and is checked against
+ * `target_score`: the test score when the project has test evals, because the
+ * researcher tuned the skill against the train evals, and the overall score
+ * otherwise.
+ */
+export function selectionScore(summary: Pick<RunSummary, "stats" | "splits">): number {
+  return summary.splits?.test.stats.overall.mean ?? summary.stats.overall.mean;
+}
+
+/**
+ * Decides whether an iteration is an improvement over the baseline. The
+ * research run and `determinize` both select the best iteration with this, so
+ * they cannot disagree.
+ *
+ * Without a split: no eval regressed, and the overall score beats the
+ * baseline. With a split: no eval regressed, and the train score and the test
+ * score each rose.
+ */
+export function decideIteration(baseline: RunSummary, candidate: RunSummary, noiseMargin = 0): IterationDecision {
+  const regressions = findScoreRegressions(baseline.stats, candidate.stats, noiseMargin);
+  const score = selectionScore(candidate);
+  const reject = (rejection: IterationRejection): IterationDecision => ({
+    accepted: false,
+    regressions,
+    rejection,
+    score
+  });
+  if (regressions.length > 0) return reject("regressed");
+  if (baseline.splits && candidate.splits) {
+    if (!rose(candidate.splits.train.stats, baseline.splits.train.stats, noiseMargin)) return reject("train-not-ahead");
+    if (!rose(candidate.splits.test.stats, baseline.splits.test.stats, noiseMargin)) return reject("test-not-ahead");
+    return { accepted: true, regressions, score };
+  }
+  return beatsBaseline(candidate.stats, baseline.stats, noiseMargin)
+    ? { accepted: true, regressions, score }
+    : reject("not-ahead-of-baseline");
 }
 
 /**
@@ -184,7 +288,8 @@ export function replacesBest(
 ): boolean {
   if (bestMean === undefined) return true;
   if (candidateMean >= targetScore && bestMean < targetScore) return true;
-  return candidateMean - bestMean > noiseMargin;
+  // The tolerance keeps a lead that equals the margin from counting as more than the margin on floating-point error.
+  return candidateMean - bestMean > noiseMargin + SCORE_EPSILON;
 }
 
 /**
@@ -196,8 +301,35 @@ export function replacesBest(
  * a single run does, so the margin is the gap divided by sqrt(runs). It is
  * rounded up to three decimals so the suggestion never sits below the measurement.
  */
-export function suggestedNoiseMargin(baseline: RunStats): number | undefined {
-  return baseline.runs < 2 ? undefined : noiseMarginForGap(baseline.overall.gap, baseline.runs);
+export function suggestedNoiseMargin(baseline: RunStats, splits?: Record<SplitName, SetSummary>): number | undefined {
+  return baseline.runs < 2 ? undefined : noiseMarginForGap(widestGap(baseline, splits), baseline.runs);
+}
+
+/** How far one set's score moved between runs of the same skill. */
+export interface SetNoise {
+  evals: number;
+  lowest: number;
+  highest: number;
+  gap: number;
+}
+
+export function splitNoise(splits: Record<SplitName, SetSummary>): Record<SplitName, SetNoise> {
+  const noise = ({ stats }: SetSummary): SetNoise => ({
+    evals: stats.evals.length,
+    lowest: stats.overall.lowest,
+    highest: stats.overall.highest,
+    gap: stats.overall.gap
+  });
+  return { train: noise(splits.train), test: noise(splits.test) };
+}
+
+/**
+ * The gap a `noise_margin` has to cover. With a split the margin is applied to
+ * the train score and to the test score separately, and a smaller set moves
+ * further by chance, so it is the wider of the two sets' gaps.
+ */
+export function widestGap(stats: RunStats, splits?: Record<SplitName, SetSummary>): number {
+  return splits ? Math.max(splits.train.stats.overall.gap, splits.test.stats.overall.gap) : stats.overall.gap;
 }
 
 /**
@@ -224,7 +356,9 @@ export type NoiseAdvice =
       headroom: number;
       baselineScore: number;
       targetScore: number;
-    };
+    }
+  /** A set's baseline score is too close to the maximum to rise by the margin, so no iteration can be accepted. */
+  | { type: "split-set-without-headroom"; set: SplitName; baselineScore: number; noiseMargin: number };
 
 /**
  * What to tell the author about scoring noise before the first research
@@ -232,22 +366,38 @@ export type NoiseAdvice =
  */
 export function noiseAdvice(
   config: Pick<ProjectConfig, "noise_margin" | "target_score">,
-  baseline: RunStats
+  baseline: RunStats,
+  splits?: Record<SplitName, SetSummary>
 ): NoiseAdvice[] {
-  if (baseline.runs === 1) return noiseMargin(config) === 0 ? [{ type: "scoring-noise-unmeasured" }] : [];
-  const headroom = config.target_score - baseline.overall.mean;
-  // The tolerance keeps a gap that equals the headroom from warning because of floating-point error.
-  return headroom > 0 && baseline.overall.gap - headroom > SCORE_EPSILON
-    ? [
-        {
-          type: "scoring-noise-exceeds-headroom",
-          gap: baseline.overall.gap,
-          headroom,
-          baselineScore: baseline.overall.mean,
-          targetScore: config.target_score
-        }
-      ]
-    : [];
+  const margin = noiseMargin(config);
+  const advice: NoiseAdvice[] = [];
+  if (baseline.runs === 1) {
+    if (margin === 0) advice.push({ type: "scoring-noise-unmeasured" });
+  } else {
+    // With a split the target is checked against the test score, so the test set's noise is the one that matters.
+    const measured = splits?.test.stats.overall ?? baseline.overall;
+    const headroom = config.target_score - measured.mean;
+    // The tolerance keeps a gap that equals the headroom from warning because of floating-point error.
+    if (headroom > 0 && measured.gap - headroom > SCORE_EPSILON) {
+      advice.push({
+        type: "scoring-noise-exceeds-headroom",
+        gap: measured.gap,
+        headroom,
+        baselineScore: measured.mean,
+        targetScore: config.target_score
+      });
+    }
+  }
+  if (splits) {
+    for (const set of SPLIT_NAMES) {
+      const baselineScore = splits[set].stats.overall.mean;
+      const room = 1 - baselineScore;
+      if (room <= SCORE_EPSILON || room < margin - SCORE_EPSILON) {
+        advice.push({ type: "split-set-without-headroom", set, baselineScore, noiseMargin: margin });
+      }
+    }
+  }
+  return advice;
 }
 
 /** Runs of a phase that sit on disk beyond the configured count, as directory names under `repeat-runs/`. */

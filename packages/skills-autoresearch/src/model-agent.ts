@@ -1,7 +1,7 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { constants } from "node:fs";
 import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, relative } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { ModelCallRole, ModelUsage } from "./cost.js";
 import { SkillResearcher, SkillResearchRequest } from "./orchestrator.js";
 import { persistResearchArtifact, persistTranscript, withArtifactStage } from "./artifact-lifecycle.js";
@@ -479,11 +479,11 @@ async function createResearchWorkspace(request: SkillResearchRequest): Promise<s
       force: false,
       errorOnExist: true
     });
-    await cp(join(request.project.root, "evals"), join(workspaceDir, "evals"), {
-      recursive: true,
-      force: false,
-      errorOnExist: true
-    });
+    await copyEvalsForResearcher(
+      join(request.project.root, "evals"),
+      join(workspaceDir, "evals"),
+      new Set(request.project.evals.evals.map((evalCase) => evalCase.id))
+    );
     if (await exists(request.project.referenceDir)) {
       await cp(request.project.referenceDir, join(workspaceDir, "reference"), {
         recursive: true,
@@ -518,6 +518,37 @@ async function createResearchWorkspace(request: SkillResearchRequest): Promise<s
     return workspaceDir;
   });
 }
+
+/**
+ * Copies the project's `evals/` directory into the research workspace.
+ * `visibleEvalIds` are the evals in the researcher's view of the project. When
+ * the project holds test evals out, they are not among them, and
+ * `eval-cases.json` is written without them. Every other file is copied as it
+ * is, so `rubric.md` must not describe a test eval.
+ */
+async function copyEvalsForResearcher(
+  source: string,
+  destination: string,
+  visibleEvalIds: ReadonlySet<string>
+): Promise<void> {
+  const casesPath = join(source, EVAL_CASES_FILE);
+  const cases = JSON.parse(await readFile(casesPath, "utf8")) as { evals: Array<{ id: string }> };
+  const visible = cases.evals.filter((evalCase) => visibleEvalIds.has(evalCase.id));
+  const holdsEvalsOut = visible.length !== cases.evals.length;
+  await cp(source, destination, {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+    filter: (path) => !holdsEvalsOut || resolve(path) !== resolve(casesPath)
+  });
+  if (holdsEvalsOut) {
+    await writeFile(join(destination, EVAL_CASES_FILE), `${JSON.stringify({ ...cases, evals: visible }, null, 2)}\n`, {
+      flag: "wx"
+    });
+  }
+}
+
+const EVAL_CASES_FILE = "eval-cases.json";
 
 function roleModel(request: EvalAgentRequest, role: "producer" | "judge"): ModelConfig {
   return request.models?.[role] ?? request.model;

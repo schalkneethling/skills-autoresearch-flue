@@ -21,6 +21,11 @@ export interface FlueAutoresearchOptions extends Omit<OrchestrateOptions, "agent
 export type FlueWorkflowResult = {
   completedIterations: number;
   normalizedScore: number;
+  /** Present when the project has test evals: the two scores of the skill `normalizedScore` describes. */
+  trainScore?: number;
+  testScore?: number;
+  /** Iterations whose train score rose while the test score did not. */
+  overfitIterations?: number[];
   bestSkillDir?: string;
   runLogPath?: string;
   cost: ModelRunCostSummary;

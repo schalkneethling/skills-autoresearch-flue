@@ -12,14 +12,15 @@ import {
   ModelRunCostTracker,
   persistCostSummary
 } from "./cost.js";
+import { evalSplit, onlySet, SplitName } from "./eval-split.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { loadProject, ProjectInputs, trackForEval } from "./project.js";
 import { assertNoSymlinksInSkill } from "./skill-snapshot.js";
 import { GENERATED_RESEARCH_ARTIFACTS, projectLayout, REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
 import {
-  beatsBaseline,
+  decideIteration,
   findExtraRepeatRuns,
-  findScoreRegressions,
+  IterationRejection,
   noiseAdvice,
   NoiseAdvice,
   noiseMargin,
@@ -32,6 +33,9 @@ import {
   RunSummary,
   runsPerEval,
   ScoreRegression,
+  SetNoise,
+  SetSummary,
+  splitNoise,
   summarizeRuns
 } from "./repeat-runs.js";
 import { ensureRunManifest, RunManifestKind, RunManifestSources, RunManifestStatus } from "./run-manifest.js";
@@ -94,15 +98,33 @@ export type RunEvent =
   | {
       type: "target-score-reached";
       iteration: number;
+      /** The test score when the project has test evals, and the overall score otherwise. */
       normalizedScore: number;
       targetScore: number;
+      /** Present when `normalizedScore` is one set's score. */
+      scoreSet?: SplitName;
     }
   | {
       type: "target-score-blocked-by-regression";
       iteration: number;
       normalizedScore: number;
       targetScore: number;
+      scoreSet?: SplitName;
       regressions: ScoreRegression[];
+    }
+  | {
+      /**
+       * The project has test evals, and this iteration is not accepted because
+       * one of the two scores did not rise. `test-not-ahead` means the train
+       * score rose and the test score did not: the change helps only the evals
+       * the researcher saw.
+       */
+      type: "iteration-rejected-by-split";
+      iteration: number;
+      reason: "train-not-ahead" | "test-not-ahead";
+      train: { baseline: number; candidate: number };
+      test: { baseline: number; candidate: number };
+      noiseMargin: number;
     }
   | {
       type: "target-score-within-noise-of-baseline";
@@ -126,6 +148,8 @@ export type RunEvent =
       noiseMargin: number;
       /** The margin the measurement supports. See `suggestedNoiseMargin`. */
       suggestedNoiseMargin: number;
+      /** Present when the project has test evals. The suggestion covers the wider of the two gaps. */
+      splits?: Record<SplitName, SetNoise>;
     }
   | NoiseAdvice
   | { type: "calibration-started"; runs: number; evals: number }
@@ -146,6 +170,10 @@ export interface IterationResult {
   stats: RunStats;
   /** Evals whose mean score fell below the baseline by more than noise explains. A non-empty list keeps the iteration from being selected as best. */
   regressions: ScoreRegression[];
+  /** Present when the project has test evals: the train evals and the test evals, each summarized on their own. */
+  splits?: Record<SplitName, SetSummary>;
+  /** Why the iteration was not accepted. Absent when it was. */
+  rejection?: IterationRejection;
 }
 
 export interface OrchestratorResult {
@@ -153,6 +181,7 @@ export interface OrchestratorResult {
   /** The baseline scores of run 1. */
   baselineScores: EvalScore[];
   baselineStats: RunStats;
+  /** The best iteration's summary, or the baseline's when no iteration was accepted. */
   aggregate: PhaseSummary;
   completedIterations: number;
   iterations: IterationResult[];
@@ -161,8 +190,16 @@ export interface OrchestratorResult {
   events: RunEvent[];
 }
 
+/**
+ * Everything the researcher is given. When the project has test evals, this is
+ * the train view: `project.evals` holds the train evals only, and the scores
+ * and the aggregate cover the train evals only. Nothing about a test eval may
+ * be added to this request.
+ */
 export interface SkillResearchRequest {
   project: ProjectInputs;
+  /** How many evals are held out as test evals. Absent when the project has no split. */
+  heldOutEvals?: number;
   iteration: number;
   previousSkillDir: string;
   candidateSkillDir: string;
@@ -219,10 +256,10 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
 
   // Run 1 supplies the judge feedback that the researcher reads. Comparisons use the mean across every run.
   const baselineScores = baselineRuns[0];
-  const baseline = summarizeRuns(project.config, baselineRuns);
+  const baseline = summarizeRuns(project.config, baselineRuns, evalSplit(project.evals));
   const aggregate = baseline.summary;
   emit({ type: "aggregated", aggregate, stats: baseline.stats });
-  const suggestedMargin = suggestedNoiseMargin(baseline.stats);
+  const suggestedMargin = suggestedNoiseMargin(baseline.stats, baseline.splits);
   if (suggestedMargin !== undefined) {
     emit({
       type: "baseline-noise-measured",
@@ -231,7 +268,8 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
       highest: baseline.stats.overall.highest,
       gap: baseline.stats.overall.gap,
       noiseMargin: noiseMargin(project.config),
-      suggestedNoiseMargin: suggestedMargin
+      suggestedNoiseMargin: suggestedMargin,
+      ...(baseline.splits && { splits: splitNoise(baseline.splits) })
     });
   }
   if (!runOptions.withBaseline) {
@@ -275,7 +313,7 @@ export async function orchestrateBaseline(options: OrchestrateOptions): Promise<
     });
   }
 
-  for (const advice of noiseAdvice(project.config, baseline.stats)) emit(advice);
+  for (const advice of noiseAdvice(project.config, baseline.stats, baseline.splits)) emit(advice);
 
   const research = await runResearchIterations(
     project,
@@ -618,10 +656,20 @@ async function runResearchIterations(
   );
   const iterations: IterationResult[] = [];
   let previousSkillDir = resolveInitialResearchSkillDir(project, seedSkillDir);
-  let previousScores = baselineScores;
-  let previousAggregate: AggregateReport = baseline.summary;
+  // With test evals, the researcher works from the train evals alone. These three values and `researcherProject`
+  // are its whole view of the evals and their scores, so a test eval must never reach any of them.
+  const split = evalSplit(project.evals);
+  const researcherScores = (scores: EvalScore[]): EvalScore[] =>
+    split ? onlySet(scores, split, "train", (score) => score.eval_id) : scores;
+  const researcherProject: ProjectInputs = split
+    ? { ...project, evals: { evals: onlySet(project.evals.evals, split, "train", (evalCase) => evalCase.id) } }
+    : project;
+  const researcherBaselineScores = researcherScores(baselineScores);
+  let previousScores = researcherBaselineScores;
+  let previousAggregate: AggregateReport = baseline.splits?.train.summary ?? baseline.summary;
   const margin = noiseMargin(project.config);
   let bestIteration: IterationResult | undefined;
+  let bestScore: number | undefined;
   let reachedTarget = false;
 
   for (let iteration = 1; iteration <= project.config.max_iterations; iteration++) {
@@ -650,13 +698,14 @@ async function runResearchIterations(
           previousSkillDir = await prepareInitialResearchSkillDir(project, seedSkillDir);
         }
         await improveSkill(options.researcher, {
-          project,
+          project: researcherProject,
+          ...(split && { heldOutEvals: split.test.length }),
           iteration,
           previousSkillDir,
           candidateSkillDir,
           guidanceSkillDir,
           guidanceLedgerPath,
-          baselineScores,
+          baselineScores: researcherBaselineScores,
           previousScores,
           previousAggregate,
           costTracker
@@ -671,13 +720,14 @@ async function runResearchIterations(
         previousSkillDir = await prepareInitialResearchSkillDir(project, seedSkillDir);
       }
       await improveSkill(options.researcher, {
-        project,
+        project: researcherProject,
+        ...(split && { heldOutEvals: split.test.length }),
         iteration,
         previousSkillDir,
         candidateSkillDir,
         guidanceSkillDir,
         guidanceLedgerPath,
-        baselineScores,
+        baselineScores: researcherBaselineScores,
         previousScores,
         previousAggregate,
         costTracker
@@ -713,7 +763,7 @@ async function runResearchIterations(
     );
     // Run 1 supplies the judge feedback for the next research step. Comparisons use the mean across every run.
     const scores = runs[0];
-    const candidate = summarizeRuns(project.config, runs);
+    const candidate = summarizeRuns(project.config, runs, split);
     const aggregate = candidate.summary;
     const summaryPath = layout.iterationSummaryPath(iteration);
     if (options.resume) {
@@ -728,44 +778,79 @@ async function runResearchIterations(
     } else {
       await persistAggregate(summaryPath, aggregate);
     }
-    const regressions = findScoreRegressions(baseline.stats, candidate.stats, margin);
-    const result = { iteration, skillDir: candidateSkillDir, scores, aggregate, stats: candidate.stats, regressions };
+    // An iteration that made any eval worse than the baseline is not an improvement, whatever its aggregate.
+    // With test evals, the train score and the test score must each rise as well.
+    const decision = decideIteration(baseline, candidate, margin);
+    const { accepted, regressions } = decision;
+    const result: IterationResult = {
+      iteration,
+      skillDir: candidateSkillDir,
+      scores,
+      aggregate,
+      stats: candidate.stats,
+      regressions,
+      ...(candidate.splits && { splits: candidate.splits }),
+      ...(decision.rejection && { rejection: decision.rejection })
+    };
     iterations.push(result);
     emit({ type: "iteration-scored", iteration, scores: scores.length, aggregate, stats: candidate.stats });
-
-    // An iteration that made any eval worse than the baseline is not an improvement, whatever its aggregate.
-    const accepted = regressions.length === 0 && beatsBaseline(candidate.stats, baseline.stats, margin);
     if (
-      accepted &&
-      replacesBest(candidate.stats.overall.mean, bestIteration?.stats.overall.mean, margin, project.config.target_score)
+      baseline.splits &&
+      candidate.splits &&
+      (decision.rejection === "train-not-ahead" || decision.rejection === "test-not-ahead")
     ) {
-      bestIteration = result;
+      emit({
+        type: "iteration-rejected-by-split",
+        iteration,
+        reason: decision.rejection,
+        train: {
+          baseline: baseline.splits.train.stats.overall.mean,
+          candidate: candidate.splits.train.stats.overall.mean
+        },
+        test: {
+          baseline: baseline.splits.test.stats.overall.mean,
+          candidate: candidate.splits.test.stats.overall.mean
+        },
+        noiseMargin: margin
+      });
     }
-    if (aggregate.overall.normalizedScore >= project.config.target_score) {
+
+    // `decision.score` is the test score when the project has test evals, and the overall score otherwise.
+    if (accepted && replacesBest(decision.score, bestScore, margin, project.config.target_score)) {
+      bestIteration = result;
+      bestScore = decision.score;
+    }
+    if (decision.score >= project.config.target_score) {
+      const scoreSet = candidate.splits ? ({ scoreSet: "test" } as const) : {};
       if (regressions.length > 0) {
         emit({
           type: "target-score-blocked-by-regression",
           iteration,
-          normalizedScore: aggregate.overall.normalizedScore,
+          normalizedScore: decision.score,
           targetScore: project.config.target_score,
+          ...scoreSet,
           regressions
         });
       } else if (!accepted) {
         // Stopping here would end the run on a skill that is not measurably better than no skill.
-        emit({
-          type: "target-score-within-noise-of-baseline",
-          iteration,
-          normalizedScore: aggregate.overall.normalizedScore,
-          targetScore: project.config.target_score,
-          baselineScore: baseline.stats.overall.mean,
-          noiseMargin: margin
-        });
+        // With test evals, `iteration-rejected-by-split` above has already said which score did not rise.
+        if (!candidate.splits) {
+          emit({
+            type: "target-score-within-noise-of-baseline",
+            iteration,
+            normalizedScore: decision.score,
+            targetScore: project.config.target_score,
+            baselineScore: baseline.stats.overall.mean,
+            noiseMargin: margin
+          });
+        }
       } else {
         emit({
           type: "target-score-reached",
           iteration,
-          normalizedScore: aggregate.overall.normalizedScore,
-          targetScore: project.config.target_score
+          normalizedScore: decision.score,
+          targetScore: project.config.target_score,
+          ...scoreSet
         });
         reachedTarget = true;
         break;
@@ -778,8 +863,8 @@ async function runResearchIterations(
     }
 
     previousSkillDir = candidateSkillDir;
-    previousScores = scores;
-    previousAggregate = aggregate;
+    previousScores = researcherScores(scores);
+    previousAggregate = candidate.splits?.train.summary ?? aggregate;
   }
 
   if (!reachedTarget && iterations.length === project.config.max_iterations) {

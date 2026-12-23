@@ -280,6 +280,56 @@ test("post-run selection skips an iteration in which an eval scored below its ba
   expect(fallback.selectedSkillSource).toBe("origin_skill");
 });
 
+test("post-run selection with test evals skips an overfit iteration and ranks by the test score", async () => {
+  const root = await tempProject("det-selection-split-");
+  const ids = ["notes-001", "notes-002", "held-out-003", "held-out-004"];
+  const evals = {
+    evals: ids.map((id) => ({
+      ...syntheticEvals.evals[0],
+      id,
+      ...(id.startsWith("held-out") && { split: "test" as const })
+    }))
+  };
+  await writeFixture(root, syntheticConfig, evals);
+  await mkdir(join(root, "seed-skill"));
+  await writeFile(join(root, "seed-skill", "SKILL.md"), "# Seed\n");
+  const writeScores = async (directory: string, totals: number[]) => {
+    await mkdir(directory, { recursive: true });
+    for (const [index, total] of totals.entries()) {
+      await writeFile(
+        join(directory, `scores-${index}.json`),
+        JSON.stringify(score(ids[index], "summarise-changelog", "summarise", total))
+      );
+    }
+  };
+  await writeScores(join(root, "workspace", "baseline"), [0.4, 0.4, 0.4, 0.4]);
+  // Totals are train, train, test, test.
+  // Iteration 1 has the highest overall score, but its test score did not rise: the research run rejects it.
+  // Iteration 2 has the highest train score among the accepted ones. Iteration 3 has the highest test score.
+  for (const [iteration, totals] of [
+    [1, [1, 1, 0.4, 0.4]],
+    [2, [0.9, 0.9, 0.5, 0.5]],
+    [3, [0.5, 0.5, 0.7, 0.7]]
+  ] as const) {
+    const iterationDir = join(root, "workspace", "iterations", String(iteration));
+    await mkdir(join(iterationDir, "skill"), { recursive: true });
+    await writeFile(join(iterationDir, "skill", "SKILL.md"), `# Iteration ${iteration}\n`);
+    const normalizedScore = totals.reduce((sum, total) => sum + total, 0) / totals.length;
+    await writeFile(join(iterationDir, "summary.json"), JSON.stringify({ overall: { normalizedScore } }));
+    await writeScores(iterationDir, [...totals]);
+  }
+
+  const result = await runDeterminizationReport({
+    projectRoot: root,
+    catalogRoot,
+    outputRoot: await tempProject("det-selection-split-output-"),
+    transport: new StaticDeterminizationTransport({ schema_version: "1.0.0", opportunities: [] })
+  });
+
+  expect(result.selectedSkillSource).toBe("best_iteration");
+  expect(result.selectedSkillDir).toBe(join(root, "workspace", "iterations", "3", "skill"));
+});
+
 test("post-run selection compares the means of repeated runs and skips an iteration with a missing run", async () => {
   const root = await tempProject("det-selection-repeat-");
   await writeFixture(root, { ...syntheticConfig, runs_per_eval: 2 }, syntheticEvals);

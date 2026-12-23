@@ -1,6 +1,7 @@
 import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { resolveContainedPath } from "./contained-path.js";
+import { assertUsableSplit } from "./eval-split.js";
 import { EvalCasesFile, EvalCasesFileSchema, ProjectConfig, ProjectConfigSchema, parseWithSchema } from "./schemas.js";
 import { loadRoleInstructions, RoleInstructions } from "./flue-roles.js";
 import { projectLayout, REPEAT_RUNS_DIRECTORY } from "./project-layout.js";
@@ -46,6 +47,7 @@ export async function loadProject(rootPath: string): Promise<ProjectInputs> {
   const evals = parseWithSchema(EvalCasesFileSchema, evalCasesJson, "eval-cases.json");
   assertNoReservedEvalIds(evals);
   assertEvalIdsStayInOutputDirectory(evals);
+  assertUsableSplit(config, evals);
   await assertDeclaredInputFilesExist(join(root, "input"), evals);
 
   return {

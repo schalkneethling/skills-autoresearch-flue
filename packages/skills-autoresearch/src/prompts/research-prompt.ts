@@ -33,6 +33,7 @@ export function buildResearchPrompt({
     request.guidanceSkillDir
       ? "A seed/reference skill is configured. This prompt shows an index of its files, plus the full contents of the files you requested in an earlier iteration."
       : "No separate seed/reference skill guidance directory is configured for this research phase.",
+    ...formatHeldOutNotice(request.heldOutEvals),
     ...formatRoleInstructions(
       "Skill builder role instructions",
       request.project.roleInstructions[request.project.config.roles.skill_builder]
@@ -103,6 +104,22 @@ export function buildResearchPrompt({
     "If the aggregate target is already close, focus on the specific score gaps and avoid changes that could regress stronger eval cases.",
     "Request a seed/reference file only when the latest failures justify reading it, and never describe, quote, or copy seed/reference content that is not shown in this prompt."
   ].join("\n");
+}
+
+/**
+ * Tells the researcher that held-out evals exist, without saying anything
+ * about them. Knowing that a change must carry over is what steers it away
+ * from copying an eval's input or expected output into the skill.
+ */
+function formatHeldOutNotice(heldOutEvals: number | undefined): string[] {
+  if (!heldOutEvals) {
+    return [];
+  }
+  return [
+    'Some evals are held out and are not shown to you. Every score in this prompt covers only the evals listed under "Eval and rubric files".',
+    "A change counts as an improvement only when the held-out evals also score higher, so write guidance that holds for the task in general.",
+    "Do not copy an eval's input, expected output, or wording into the skill."
+  ];
 }
 
 function formatRegressionContext(

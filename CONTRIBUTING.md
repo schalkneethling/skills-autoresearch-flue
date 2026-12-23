@@ -35,6 +35,7 @@ packages/
       orchestrator.ts          Baseline and research iteration loop.
       evaluation.ts            The evaluate command: score one skill unchanged.
       calibration.ts           The calibrate command: measure scoring noise.
+      eval-split.ts            Train and test evals: which evals the researcher may see.
       repeat-runs.ts           runs_per_eval and noise_margin: run statistics and decision rules.
       resume.ts                Validation of artifacts reused by --resume.
       run-manifest.ts          Input fingerprints that --resume checks.
