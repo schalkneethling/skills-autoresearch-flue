@@ -73,7 +73,8 @@ export const ProjectConfigSchema = v.object({
   /**
    * A fraction of the maximum score, between 0 and 1, default 0. An iteration is accepted when it is ahead of the
    * baseline by this much or more, replaces the best iteration when it is ahead of it by more than this, and an eval
-   * must drop by more than this to count as regressed.
+   * must drop by more than this to count as regressed. When the project has test evals, the train score and the test
+   * score must each be ahead of the baseline by this much or more.
    */
   noise_margin: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1))),
   budget_usd: v.optional(v.pipe(v.number(), v.minValue(0))),
@@ -105,6 +106,13 @@ export const EvalCaseSchema = v.object({
    * the judge sees none of it, which is how projects worked before this field.
    */
   input_files: v.optional(v.array(v.pipe(v.string(), v.minLength(1)))),
+  /**
+   * `"test"` holds the eval out of research: the producer and the judge still
+   * run it, but the researcher never sees the eval or its scores. Absent or
+   * `"train"` is an eval the researcher learns from. A project with no test
+   * eval has no split and behaves as it did before this field.
+   */
+  split: v.optional(v.picklist(["train", "test"])),
   expectations: v.optional(EvalExpectationSchema, {}),
   scoring_dimensions: v.pipe(v.array(ScoreDimensionSchema), v.minLength(1))
 });

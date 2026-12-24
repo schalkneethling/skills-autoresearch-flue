@@ -456,6 +456,37 @@ test("quiet result formatting preserves autoresearch and determinization summari
     "Run complete: score 0.900; iterations 2; model calls 8; best skill /tmp/project/workspace/iterations/2/skill"
   );
 
+  // A project with test evals reports both scores and names the iterations whose gain did not carry over.
+  expect(
+    formatQuietResult(
+      JSON.stringify({
+        completedIterations: 3,
+        normalizedScore: 0.7,
+        trainScore: 0.8,
+        testScore: 0.6,
+        overfitIterations: [1, 2],
+        bestSkillDir: "/tmp/project/workspace/iterations/3/skill",
+        cost: { actual: { totalCalls: 30 } }
+      })
+    )
+  ).toBe(
+    "Run complete: score 0.700 (train 0.800, test 0.600); iterations 3; " +
+      "train rose without a matching test gain in iteration 1, 2; model calls 30; " +
+      "best skill /tmp/project/workspace/iterations/3/skill"
+  );
+  expect(
+    formatQuietResult(
+      JSON.stringify({
+        completedIterations: 1,
+        normalizedScore: 0.7,
+        trainScore: 0.8,
+        testScore: 0.6,
+        overfitIterations: [],
+        cost: { actual: { totalCalls: 9 } }
+      })
+    )
+  ).toBe("Run complete: score 0.700 (train 0.800, test 0.600); iterations 1; model calls 9");
+
   expect(
     formatQuietResult(
       JSON.stringify({

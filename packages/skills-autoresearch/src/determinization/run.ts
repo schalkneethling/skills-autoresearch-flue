@@ -3,7 +3,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { estimateUsageCostUsd, type ModelUsage } from "../cost.js";
 import { resolveBundledCatalogRoot } from "../package-resources.js";
 import { GENERATED_SKILL_FILES, projectLayout } from "../project-layout.js";
+import { evalSplit, type EvalSplit } from "../eval-split.js";
 import {
+  EvalCasesFileSchema,
   ProjectConfigSchema,
   parseWithSchema,
   type EvalScore,
@@ -11,14 +13,13 @@ import {
   type ProjectConfig
 } from "../schemas.js";
 import {
-  beatsBaseline,
-  computeRunStats,
-  findScoreRegressions,
+  decideIteration,
   noiseMargin,
   replacesBest,
   repeatRunScoreDir,
   runsPerEval,
-  type RunStats
+  summarizeRuns,
+  type RunSummary
 } from "../repeat-runs.js";
 import { parseScoreFile } from "../baseline.js";
 import { readBoundedRegularFile } from "../bounded-file.js";
@@ -141,7 +142,11 @@ async function readScoreFiles(directory: string): Promise<EvalScore[]> {
  * files at all, and "incomplete" when a later run is missing or scores
  * different evals than run 1.
  */
-async function readRunStats(phaseDir: string, config: ProjectConfig): Promise<RunStats | "unscored" | "incomplete"> {
+async function readRunStats(
+  phaseDir: string,
+  config: ProjectConfig,
+  split: EvalSplit | undefined
+): Promise<RunSummary | "unscored" | "incomplete"> {
   const scores: EvalScore[][] = [];
   for (let run = 1; run <= runsPerEval(config); run++) {
     const runScores = await readScoreFiles(repeatRunScoreDir(phaseDir, run));
@@ -149,7 +154,7 @@ async function readRunStats(phaseDir: string, config: ProjectConfig): Promise<Ru
     scores.push(runScores);
   }
   try {
-    return computeRunStats(config, scores);
+    return summarizeRuns(config, scores, split);
   } catch {
     return "incomplete";
   }
@@ -157,14 +162,16 @@ async function readRunStats(phaseDir: string, config: ProjectConfig): Promise<Ru
 
 /**
  * Picks the iteration that the research run reports as its best skill: among
- * iterations with no regressed eval that are ahead of the baseline, the first
- * one, replaced by a later one only when that is ahead by more than the noise
- * margin or reaches the target.
+ * the iterations `decideIteration` accepts, the first one, replaced by a later
+ * one only when that is ahead by more than the noise margin or reaches the
+ * target. With test evals, "ahead" and the target are measured on the test
+ * score, as in the research run.
  */
 async function selectBestIteration(projectRoot: string, config: ProjectConfig): Promise<string | undefined> {
   const layout = projectLayout(projectRoot);
   const iterationsDir = layout.iterationsDir;
-  const baseline = await readRunStats(layout.baselineDir, config);
+  const split = await readSplit(projectRoot);
+  const baseline = await readRunStats(layout.baselineDir, config, split);
   if (baseline === "incomplete") return undefined;
   let entries;
   try {
@@ -182,15 +189,23 @@ async function selectBestIteration(projectRoot: string, config: ProjectConfig): 
     try {
       const summary = JSON.parse(await readFile(join(iterationsDir, entry.name, "summary.json"), "utf8")) as {
         overall?: { normalizedScore?: unknown };
+        splits?: { test?: { normalizedScore?: unknown } };
       };
-      const score = summary.overall?.normalizedScore;
-      if (typeof score !== "number" || !Number.isFinite(score)) continue;
-      const stats = await readRunStats(join(iterationsDir, entry.name), config);
+      const overallScore = summary.overall?.normalizedScore;
+      if (!isScore(overallScore)) continue;
+      const stats = await readRunStats(join(iterationsDir, entry.name), config, split);
       if (stats === "incomplete") continue;
-      // Without scores on both sides there is nothing to compare, so the summary's score alone decides.
+      let score: number;
       if (stats !== "unscored" && baseline !== "unscored") {
-        if (findScoreRegressions(baseline, stats, noiseMargin(config)).length > 0) continue;
-        if (!beatsBaseline(stats, baseline, noiseMargin(config))) continue;
+        const decision = decideIteration(baseline, stats, noiseMargin(config));
+        if (!decision.accepted) continue;
+        score = decision.score;
+      } else {
+        // Without scores on both sides there is nothing to compare, so the summary alone decides. With test evals
+        // the research run ranks by the test score, so a summary that does not record one cannot be ranked.
+        const summaryScore = split ? summary.splits?.test?.normalizedScore : overallScore;
+        if (!isScore(summaryScore)) continue;
+        score = summaryScore;
       }
       candidates.push({ iteration, score, dir });
     } catch (error) {
@@ -204,6 +219,22 @@ async function selectBestIteration(projectRoot: string, config: ProjectConfig): 
     if (replacesBest(candidate.score, best?.score, noiseMargin(config), config.target_score)) best = candidate;
   }
   return best?.dir;
+}
+
+function isScore(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** The project's train and test evals, or undefined when it has no test eval or no eval file. */
+async function readSplit(projectRoot: string): Promise<EvalSplit | undefined> {
+  let contents: string;
+  try {
+    contents = await readFile(join(projectRoot, "evals", "eval-cases.json"), "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  return evalSplit(parseWithSchema(EvalCasesFileSchema, JSON.parse(contents), "eval-cases.json"));
 }
 
 async function selectSkill(projectRoot: string, config: ProjectConfig, explicit?: string): Promise<SelectedSkill> {

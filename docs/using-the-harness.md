@@ -377,6 +377,70 @@ An empty list gives the producer no input files. An eval without `input_files` k
 
 `expectations` and `scoring_dimensions` are grading criteria for the judge. The producer never sees them, because a producer that reads the checklist is graded on following the checklist rather than on what the skill taught it. Put everything the producer needs to do the task in `title`, `input`, and the files under `input/`.
 
+### Train and test evals
+
+By default the researcher reads every eval the run is scored on. A change that only helps those exact evals, such as an example answer copied into the skill, then raises the score, and nothing in the run shows that it fails on new inputs. This is overfitting.
+
+To detect it, hold some evals out. Mark them with `"split": "test"`:
+
+```json
+{
+  "id": "notes-007",
+  "split": "test",
+  "eval_type": "summarise-changelog",
+  "title": "Summarise a changelog with a breaking change",
+  "scoring_dimensions": [{ "id": "clarity", "label": "Clear user-facing summary", "max_score": 1 }]
+}
+```
+
+An eval with `"split": "train"`, or with no `split` field, is a train eval. A project with no test eval has no split and behaves as before.
+
+| Role               | Train evals                                                           | Test evals            |
+| ------------------ | --------------------------------------------------------------------- | --------------------- |
+| Producer and judge | Run in the baseline and in every iteration.                           | The same.             |
+| Researcher         | Sees the eval case, its scores, judge rationales and verifier result. | Sees nothing of them. |
+
+The researcher is told one thing about the test evals: that they exist, and that a change counts only when they improve too. It never learns their ids, inputs, expectations or scores, and it is not told whether an iteration was accepted.
+
+With a split, these rules replace the ones in [Scoring Noise](#scoring-noise):
+
+| Decision                                     | Rule                                                                                                                                                     |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An iteration is accepted                     | No eval regressed, train or test, and the train score and the test score each rose above the baseline's. With a `noise_margin`, each rose by it or more. |
+| An accepted iteration becomes the best skill | It is the first accepted iteration, or its test score is ahead of the best so far by more than `noise_margin`, or it reaches `target_score`.             |
+| The run stops at the target                  | An accepted iteration's test score is at least `target_score`.                                                                                           |
+| The baseline already meets the target        | Unchanged: the baseline's score across all evals is at least `target_score`. Nothing has been tuned on any eval at that point.                           |
+
+The test score decides because the researcher tuned the skill against the train evals, so the train score is no longer independent evidence.
+
+An iteration whose train score rose while its test score did not rise by `noise_margin` is reported as a warning, and the final line of the run names it. The warning appears even when the iteration was already rejected for a regressed eval:
+
+```text
+Iteration 1 not accepted: the train score rose (0.400 to 0.800) and the test score did not rise (0.400 to 0.400). The change helps only the evals the researcher saw
+Run complete: score 0.700 (train 0.800, test 0.600); iterations 2; train rose without a matching test gain in iteration 1; model calls 20; best skill ...
+```
+
+When the test score rose by less than the margin, the warning says so, because a small gain on unseen evals is weak evidence, not no gain.
+
+Every `summary.json` gains a `splits` object with the two scores and the eval ids in each set:
+
+```json
+"splits": {
+  "train": { "score": 1.6, "maxScore": 2, "normalizedScore": 0.8, "evalCount": 2, "evalIds": ["notes-001", "notes-002"] },
+  "test": { "score": 1.2, "maxScore": 2, "normalizedScore": 0.6, "evalCount": 2, "evalIds": ["notes-007", "notes-008"] }
+}
+```
+
+Things to know before you split:
+
+- **Choose the test evals at random**, not by hand, so they are not the easy ones or the hard ones. Roughly a third of the evals is a reasonable start.
+- **A small test set is noisy.** One eval that moves by chance moves the test score a long way. Run [`calibrate`](#measure-scoring-noise): it reports the gap of each set, and its suggested `noise_margin` covers the wider one. If that margin is larger than any gain you expect, add test evals or raise `runs_per_eval`.
+- **A set at its maximum cannot rise.** When the baseline's train score or test score leaves no room to rise by `noise_margin`, the run warns before the first iteration that no iteration can be accepted.
+- **Every eval needs its own id.** The project fails to load when two evals share one, because the id decides which evals the researcher may see.
+- **Every track needs a train eval.** The project fails to load when every eval is a test eval, or when every eval of one track is, because the researcher would be asked to improve a task it never sees.
+- **`evals/rubric.md` and `reference/` are shared.** The researcher reads both, so do not describe a test eval in them. The researcher's copy of `eval-cases.json` lists the train evals only. Any other file in `evals/` is copied as it is.
+- **Changing the split changes a research run's inputs.** `--resume` refuses to continue a research run across the change. An existing baseline stays usable with `--with-baseline`, because an eval's score does not depend on its set.
+
 ## Rubric
 
 `evals/rubric.md` should say what a high-quality output must do. The judge sees this context through the project files and eval case, so be direct:
@@ -690,6 +754,8 @@ Read `judge.disagreements` before the judge gap. The judge gap compares the two 
 
 The second judgement measures the judge on run 1's outputs only, and one repeat per eval, so treat a small judge gap as an indication, not a proof.
 
+When the project has [test evals](#train-and-test-evals), the result line also gives the gap of each set, and `summary.json` records them under `splits`. The suggested `noise_margin` then covers the wider of the two gaps, because the margin is applied to the train score and to the test score separately and the smaller set moves further by chance.
+
 The suggested `noise_margin` is for the `runs_per_eval` in your `config.json`, not for the number of calibration runs. [Measuring the noise](#measuring-the-noise) explains the calculation. The harness never changes `config.json`: set `noise_margin` yourself.
 
 `calibrate` does not read or change `workspace/baseline/` or `workspace/iterations/`, and `--with-cleanup` leaves `workspace/calibration/` in place. The command refuses to start when `workspace/calibration/` already exists, and it does not support `--resume`. To calibrate again, for example after changing the rubric, move or remove that directory first.
@@ -780,6 +846,8 @@ Two settings in `config.json` address this:
 | An iteration is accepted                     | No eval regressed, and its mean `normalizedScore` is at least the baseline's plus `noise_margin`.                                                        |
 | An accepted iteration becomes the best skill | It is the first accepted iteration, or its mean `normalizedScore` is ahead of the best so far by more than `noise_margin`, or it reaches `target_score`. |
 | The run stops at the target                  | An accepted iteration's mean `normalizedScore` is at least `target_score`. That iteration is the best skill.                                             |
+
+When the project has [test evals](#train-and-test-evals), the last three rules use the train score and the test score in place of the overall score.
 
 The allowance for one eval has two parts:
 

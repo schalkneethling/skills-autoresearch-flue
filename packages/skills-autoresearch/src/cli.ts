@@ -6,7 +6,8 @@ import { createLogger, Logger, LogLevel } from "./logger.js";
 import { AnthropicMessagesClient, anthropicClientLimits, ModelEvalAgent, ModelSkillResearcher } from "./model-agent.js";
 import { loadProject } from "./project.js";
 import { orchestrateBaseline, OrchestrateOptions, RunEvent } from "./orchestrator.js";
-import type { RunStats } from "./repeat-runs.js";
+import type { SplitName } from "./eval-split.js";
+import type { PhaseSummary, RunStats, SetNoise } from "./repeat-runs.js";
 import { createRunLog } from "./run-log.js";
 import { normalizeRunOptions, parseBudgetUsd, RunOptions } from "./run-options.js";
 import { determinizationUsage, runDeterminizationCli } from "./determinization/cli.js";
@@ -238,14 +239,31 @@ function phaseLabel(event: {
 }
 
 /** The mean score, followed by its spread across runs when each eval ran more than once. */
-function formatScore(stats: RunStats): string {
-  const score = stats.overall.mean.toFixed(3);
+function formatScore(stats: RunStats, summary: PhaseSummary): string {
+  const score = `${stats.overall.mean.toFixed(3)}${formatSplitScores(summary)}`;
   if (stats.runs === 1) return score;
   const noisiest = [...stats.evals].sort((left, right) => right.stddev - left.stddev)[0];
   const spread = `mean of ${stats.runs} runs, standard deviation ${stats.overall.stddev.toFixed(3)}`;
   return noisiest && noisiest.stddev > 0
     ? `${score} (${spread}; widest spread: ${noisiest.evalId}, scores ${noisiest.scores.join(", ")})`
     : `${score} (${spread})`;
+}
+
+/** The train score and the test score beside the overall score, when the project has test evals. */
+function formatSplitScores(summary: PhaseSummary): string {
+  const { splits } = summary;
+  if (!splits) return "";
+  const set = (name: SplitName) =>
+    `${name} ${splits[name].normalizedScore.toFixed(3)} on ${splits[name].evalCount} evals`;
+  return ` [${set("train")}; ${set("test")}]`;
+}
+
+/** Each set's gap between runs. The suggested margin covers the wider one. */
+function formatSplitNoise(splits: Record<SplitName, SetNoise> | undefined): string {
+  return splits
+    ? `Train gap ${splits.train.gap.toFixed(3)}, test gap ${splits.test.gap.toFixed(3)}: ` +
+        "the suggestion covers the wider one. "
+    : "";
 }
 
 export function formatEvent(event: RunEvent): { level: LogLevel; message: string } {
@@ -323,6 +341,7 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
           `highest ${overall.highest.toFixed(3)}, gap ${overall.gap.toFixed(3)}. ` +
           `Judge alone: ${judge.disagreements.length} of ${judge.evals} evals scored differently when judged twice ` +
           `(gap ${judge.gap.toFixed(3)}). ` +
+          formatSplitNoise(event.report.splits) +
           `Suggested noise_margin for runs_per_eval ${event.report.runsPerEval}: ` +
           `${event.report.suggestedNoiseMargin} (configured: ${event.report.noiseMargin})`
       };
@@ -335,12 +354,12 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
     case "evaluation-scored":
       return {
         level: "log",
-        message: `Evaluation "${event.label}" score: ${formatScore(event.stats)}`
+        message: `Evaluation "${event.label}" score: ${formatScore(event.stats, event.aggregate)}`
       };
     case "aggregated":
       return {
         level: "log",
-        message: `Aggregated score: ${formatScore(event.stats)}`
+        message: `Aggregated score: ${formatScore(event.stats, event.aggregate)}`
       };
     case "baseline-noise-measured":
       return {
@@ -348,6 +367,7 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
         message:
           `Baseline scoring noise across ${event.runs} runs: lowest ${event.lowest.toFixed(3)}, ` +
           `highest ${event.highest.toFixed(3)}, gap ${event.gap.toFixed(3)}. ` +
+          formatSplitNoise(event.splits) +
           `Suggested noise_margin: ${event.suggestedNoiseMargin} (configured: ${event.noiseMargin})`
       };
     case "scoring-noise-unmeasured":
@@ -365,6 +385,40 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
           `baseline's ${event.baselineScore.toFixed(3)} and the target of ${event.targetScore.toFixed(3)}. ` +
           "Reaching the target could be chance. Raise runs_per_eval or add evals"
       };
+    case "split-set-without-headroom":
+      return {
+        level: "warn",
+        message:
+          `The baseline ${event.set} score is ${event.baselineScore.toFixed(3)}, which leaves no room to rise` +
+          (event.noiseMargin > 0 ? ` by the noise margin of ${event.noiseMargin}` : "") +
+          `. An iteration is accepted only when the train score and the test score both rise, so none can be. ` +
+          `Add harder ${event.set} evals` +
+          (event.noiseMargin > 0 ? " or lower noise_margin" : "")
+      };
+    case "iteration-rejected-by-split": {
+      const moved = (scores: { baseline: number; candidate: number }) =>
+        `${scores.baseline.toFixed(3)} to ${scores.candidate.toFixed(3)}`;
+      const margin = event.noiseMargin > 0 ? ` by the noise margin of ${event.noiseMargin}` : "";
+      if (event.reason === "train-not-ahead") {
+        return {
+          level: "warn",
+          message:
+            `Iteration ${event.iteration} not accepted: the train score did not rise${margin} ` +
+            `(${moved(event.train)}; test ${moved(event.test)})`
+        };
+      }
+      // A test score that rose by less than the margin is weak evidence, which is not the same as no gain.
+      const testRose = event.test.candidate > event.test.baseline;
+      return {
+        level: "warn",
+        message:
+          `Iteration ${event.iteration} not accepted: the train score rose (${moved(event.train)}) and the test score ` +
+          (testRose
+            ? `rose by less than the noise margin of ${event.noiseMargin} (${moved(event.test)}). ` +
+              "The gain on evals the researcher has not seen is within noise"
+            : `did not rise (${moved(event.test)}). The change helps only the evals the researcher saw`)
+      };
+    }
     case "research-loop-ready":
       return {
         level: "debug",
@@ -405,7 +459,7 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
     case "iteration-scored":
       return {
         level: "log",
-        message: `Iteration ${event.iteration} score: ${formatScore(event.stats)}`
+        message: `Iteration ${event.iteration} score: ${formatScore(event.stats, event.aggregate)}`
       };
     case "baseline-target-score-reached":
       return {
@@ -415,12 +469,16 @@ export function formatEvent(event: RunEvent): { level: LogLevel; message: string
     case "target-score-reached":
       return {
         level: "log",
-        message: `Target reached at iteration ${event.iteration}: ${event.normalizedScore.toFixed(3)}`
+        message:
+          `Target reached at iteration ${event.iteration}: ` +
+          `${event.scoreSet ? `${event.scoreSet} score ` : ""}${event.normalizedScore.toFixed(3)}`
       };
     case "target-score-blocked-by-regression":
       return {
         level: "warn",
-        message: `Target score met at iteration ${event.iteration}, but ${event.regressions.length} eval(s) regressed from baseline`
+        message:
+          `Target score met at iteration ${event.iteration}${event.scoreSet ? ` on the ${event.scoreSet} score` : ""}, ` +
+          `but ${event.regressions.length} eval(s) regressed from baseline`
       };
     case "target-score-within-noise-of-baseline":
       return {

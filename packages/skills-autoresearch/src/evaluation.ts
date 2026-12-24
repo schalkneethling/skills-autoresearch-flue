@@ -7,6 +7,7 @@ import {
   ModelRunCostSummary,
   ModelRunCostTracker
 } from "./cost.js";
+import { evalSplit } from "./eval-split.js";
 import { loadAvailableFlueRoles, validateConfiguredFlueRoles } from "./flue-roles.js";
 import { persistAggregate, persistEvalScore, RunEvent } from "./orchestrator.js";
 import { loadProject, ProjectInputs } from "./project.js";
@@ -93,7 +94,7 @@ export async function evaluateSkill(options: EvaluateSkillOptions): Promise<Eval
   }
   // `scores` are run 1's. The summary holds every eval's mean across runs.
   const scores = runs[0];
-  const { summary: aggregate, stats } = summarizeRuns(project.config, runs);
+  const { summary: aggregate, stats } = summarizeRuns(project.config, runs, evalSplit(project.evals));
   await persistAggregate(join(evaluationDir, "summary.json"), aggregate);
   const cost = costTracker.summary();
   await writeFile(join(evaluationDir, "cost-summary.json"), `${JSON.stringify(cost, null, 2)}\n`, { flag: "wx" });
