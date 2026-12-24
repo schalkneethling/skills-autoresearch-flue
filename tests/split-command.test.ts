@@ -87,9 +87,12 @@ test("the test set reaches the fraction of all evals when no single track would 
   );
 
   for (let seed = 0; seed < 50; seed += 1) {
-    const { test } = chooseTestEvals(evals, 0.3, seed).split;
-    expect(test).toHaveLength(3);
-    expect(new Set(test.map((id) => id[0])).size).toBe(3);
+    const { split, tracksWithoutTestEval } = chooseTestEvals(evals, 0.3, seed);
+    const testedTracks = new Set(split.test.map((id) => id[0]));
+    expect(split.test).toHaveLength(3);
+    expect(testedTracks.size).toBe(3);
+    // The two tracks the fraction did not reach are named, though each has two evals.
+    expect(tracksWithoutTestEval).toEqual(["a", "b", "c", "d", "e"].filter((track) => !testedTracks.has(track)));
   }
 });
 
@@ -262,6 +265,35 @@ test("the split command runs without a model runtime and prints what it chose", 
   }
 });
 
+test("the run log records the seed, the fraction and the chosen evals", async () => {
+  const { root, evalCasesPath } = await projectWith(syntheticConfig, sixEvals);
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+  try {
+    await runFlueCommand(["split", "--project", root, "--seed", "42", "--test-fraction", "0.5"]);
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+  }
+
+  const logDir = join(root, "workspace", "run-logs");
+  const [logFile] = await readdir(logDir);
+  const records = (await readFile(join(logDir, logFile), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { type: string; data: unknown });
+  const chosen = chooseTestEvals(sixEvals, 0.5, 42).split;
+  expect(records.find((record) => record.type === "run-result")?.data).toEqual({
+    evalCasesPath,
+    seed: 42,
+    testFraction: 0.5,
+    train: chosen.train,
+    test: chosen.test,
+    tracksWithoutTestEval: []
+  });
+});
+
 test("the split result line names a track that has no test eval", () => {
   expect(
     formatQuietResult(
@@ -275,6 +307,6 @@ test("the split result line names a track that has no test eval", () => {
     )
   ).toBe(
     "Split complete: 2 train evals, 1 test eval (xss-002); seed 9; " +
-      "no test eval for secure-author, which has a single eval; wrote /tmp/project/evals/eval-cases.json"
+      "no test eval for eval type secure-author; wrote /tmp/project/evals/eval-cases.json"
   );
 });

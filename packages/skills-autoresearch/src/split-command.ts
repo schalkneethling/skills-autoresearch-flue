@@ -1,5 +1,5 @@
-import { randomInt } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { randomInt, randomUUID } from "node:crypto";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assertUsableSplit, evalSplit, type EvalSplit } from "./eval-split.js";
@@ -30,7 +30,11 @@ export interface SplitEvalsResult {
   /** The eval ids of each set, in the order of `eval-cases.json`. */
   train: string[];
   test: string[];
-  /** Eval types with a single eval. It stays a train eval, so no test eval measures that track. */
+  /**
+   * Eval types that got no test eval, so the test score says nothing about
+   * that track: a track with a single eval, which stays a train eval, or a
+   * small track the fraction did not reach.
+   */
   tracksWithoutTestEval: string[];
 }
 
@@ -69,18 +73,27 @@ export async function splitEvals(request: SplitEvalsRequest): Promise<SplitEvals
   assertUsableSplit(project.config, parseWithSchema(EvalCasesFileSchema, JSON.parse(updated), "eval-cases.json"));
 
   // Written beside the file and moved into place, so an interrupted write cannot leave half an eval file.
-  const temporaryPath = `${evalCasesPath}.${process.pid}.tmp`;
-  await writeFile(temporaryPath, updated);
-  await rename(temporaryPath, evalCasesPath);
+  const temporaryPath = `${evalCasesPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporaryPath, updated, { flag: "wx" });
+    await rename(temporaryPath, evalCasesPath);
+  } catch (error) {
+    await rm(temporaryPath, { force: true });
+    throw error;
+  }
 
   return { evalCasesPath, seed, testFraction, train: split.train, test: split.test, tracksWithoutTestEval };
 }
 
 /**
- * Chooses the test evals. Each track gives up about `testFraction` of its
- * evals and always keeps one as a train eval, because the researcher must see
- * every task it is asked to improve. A track with one eval therefore gives up
- * none.
+ * Chooses the test evals: about `testFraction` of all the evals, spread over
+ * the tracks by their size. Every track keeps one train eval, because the
+ * researcher must see every task it is asked to improve, so a track with one
+ * eval gives up none.
+ *
+ * The fraction holds for the whole eval set, not for each track. Evals are
+ * whole, so with small tracks some give up a larger share than the fraction
+ * and others give up none. `tracksWithoutTestEval` names the latter.
  *
  * The result depends on the seed and on the eval ids of each track, not on the
  * order of the evals in the file.
@@ -130,7 +143,7 @@ export function chooseTestEvals(
   const allIds = evals.evals.map((evalCase) => evalCase.id);
   return {
     split: { train: allIds.filter((id) => !test.has(id)), test: allIds.filter((id) => test.has(id)) },
-    tracksWithoutTestEval: tracks.filter((track) => track.room === 0).map((track) => track.evalType)
+    tracksWithoutTestEval: tracks.filter((track) => track.count === 0).map((track) => track.evalType)
   };
 }
 

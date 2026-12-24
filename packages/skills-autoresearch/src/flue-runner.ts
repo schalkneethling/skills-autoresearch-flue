@@ -712,7 +712,7 @@ export function formatQuietResult(output: string): string | undefined {
       const count = (ids: string[] | undefined, set: string) =>
         ids === undefined ? `unknown ${set} evals` : `${ids.length} ${set} ${ids.length === 1 ? "eval" : "evals"}`;
       const untested = result.tracksWithoutTestEval?.length
-        ? `; no test eval for ${result.tracksWithoutTestEval.join(", ")}, which has a single eval`
+        ? `; no test eval for eval type ${result.tracksWithoutTestEval.join(", ")}`
         : "";
       return (
         `Split complete: ${count(result.train, "train")}, ${count(result.test, "test")} ` +

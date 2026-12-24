@@ -453,9 +453,10 @@ Split complete: 4 train evals, 2 test evals (notes-001, notes-002); seed 42; wro
 
 How it chooses:
 
-- **Every track keeps a train eval.** A track with a single eval gives up none, and the result line names that track, because no test eval measures it. Add a second eval to the track to change that.
-- **Each track gives up about the same share of its evals**, so the test set covers the tracks in proportion.
-- **The seed and the eval ids decide the result.** `--seed 42` chooses the same evals again, whatever their order in the file. Adding, removing or renaming an eval changes the choice.
+- **The fraction is a share of all the evals, spread over the tracks by their size.** It is not a share of each track. Evals are whole, so with small tracks some give up more than the fraction and others give up none: five tracks of two evals at `--test-fraction 0.3` give three test evals, one from each of three tracks.
+- **Every track keeps a train eval**, so a track with a single eval never gives up one.
+- **The result line names every eval type that got no test eval**, whether the track has a single eval or the fraction did not reach it. The test score says nothing about those tracks. Add evals to the track or raise `--test-fraction`, then split again with `--replace`.
+- **The seed, the fraction and the eval ids decide the result.** The same `--seed` and the same `--test-fraction` choose the same evals again, whatever their order in the file. Adding, removing or renaming an eval changes the choice. The run log records the seed, the fraction and the chosen evals.
 
 The command changes only `split` fields. It adds `"split": "test"` after the `id` of each test eval and keeps the layout of the file as you wrote it, so `git diff` shows one added line per test eval.
 
