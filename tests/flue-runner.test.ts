@@ -283,8 +283,10 @@ test("the calibrate command runs through the Flue runtime and prints a compact s
 });
 
 test("Flue runner rejects ambiguous modes and invalid concise overrides", () => {
-  expect(() => parseRunnerArgs([])).toThrow(/baseline, calibrate, evaluate, smoke, research, or determinize/u);
-  expect(() => parseRunnerArgs(["unknown"])).toThrow(/baseline, calibrate, evaluate, smoke, research, or determinize/u);
+  expect(() => parseRunnerArgs([])).toThrow(/baseline, calibrate, evaluate, smoke, research, determinize, or split/u);
+  expect(() => parseRunnerArgs(["unknown"])).toThrow(
+    /baseline, calibrate, evaluate, smoke, research, determinize, or split/u
+  );
   expect(() => parseRunnerArgs(["research", "--payload", "{}"])).toThrow(/either/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd=-1"])).toThrow(/non-negative/u);
   expect(() => parseRunnerArgs(["research", "--budget-usd", ""])).toThrow(/non-negative/u);

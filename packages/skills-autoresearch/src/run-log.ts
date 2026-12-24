@@ -51,7 +51,14 @@ const RUN_RESULT_KEYS = new Set([
   "opportunityCount",
   "recommendationCount",
   "paths",
-  "cost"
+  "cost",
+  // The split command: the seed and the fraction choose the same split again.
+  "evalCasesPath",
+  "seed",
+  "testFraction",
+  "train",
+  "test",
+  "tracksWithoutTestEval"
 ]);
 
 function sanitizeRecord(type: string, value: unknown): unknown {
