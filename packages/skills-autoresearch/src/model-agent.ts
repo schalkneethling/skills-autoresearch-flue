@@ -335,11 +335,10 @@ export async function buildJudgeModelRequest(
   await applyOutputFiles(request.sandbox.outputDir, outputFiles);
   // Only an eval that declares its own input files shares them with the judge.
   const declaresInputFiles = request.evalCase.input_files !== undefined;
-  const workspaceDir = await createPhaseWorkspace(
-    request,
-    "judge",
-    declaresInputFiles ? ["/input", "/reference"] : ["/reference"]
-  );
+  const workspaceDir = await createPhaseWorkspace(request, "judge", ["/reference"]);
+  if (declaresInputFiles) {
+    await copyProducerInputFiles(request, join(workspaceDir, "input"));
+  }
   await applyOutputFiles(join(workspaceDir, "output"), outputFiles);
   const inputFiles = declaresInputFiles ? await readFilesFromMount(join(workspaceDir, "input")) : undefined;
   const referenceFiles = await readFilesFromMount(join(workspaceDir, "reference"));
@@ -362,12 +361,42 @@ export async function buildJudgeModelRequest(
   });
 }
 
+function phaseWorkspaceDir(request: EvalAgentRequest, phase: "producer" | "judge"): string {
+  return join(request.sandbox.outputDir, ".phase-workspaces", phase);
+}
+
+/**
+ * The judge prompt presents these as the input files the producer was given,
+ * so they come from the copy made for the producer, which stays on disk beside
+ * the eval's output. The project's `input/` directory may have changed since:
+ * while the producer call was pending, or before a resumed run that runs only
+ * the judge.
+ *
+ * A missing copy is an error. Reading the project's files in its place would
+ * show the judge files the producer may never have seen.
+ */
+async function copyProducerInputFiles(request: EvalAgentRequest, destinationDir: string): Promise<void> {
+  const producerWorkspace = phaseWorkspaceDir(request, "producer");
+  if (!(await exists(producerWorkspace))) {
+    throw new Error(
+      `Cannot judge eval "${request.evalCase.id}": the copy of the input files its producer received is missing ` +
+        `(${join(producerWorkspace, "input")}). Remove ${request.sandbox.outputDir} so the producer runs again.`
+    );
+  }
+  const producerInput = join(producerWorkspace, "input");
+  // A project without an input directory gives the producer none, so there is nothing to show the judge.
+  if (!(await exists(producerInput))) return;
+  await withArtifactStage(`copy producer input files to ${destinationDir}`, () =>
+    cp(producerInput, destinationDir, { recursive: true, force: false, errorOnExist: true })
+  );
+}
+
 async function createPhaseWorkspace(
   request: EvalAgentRequest,
   phase: "producer" | "judge",
   mountTargets: string[]
 ): Promise<string> {
-  const workspaceDir = join(request.sandbox.outputDir, ".phase-workspaces", phase);
+  const workspaceDir = phaseWorkspaceDir(request, phase);
   return withArtifactStage(`prepare ${phase} phase workspace ${workspaceDir}`, async () => {
     await rm(workspaceDir, { recursive: true, force: true });
     await mkdir(workspaceDir, { recursive: true });

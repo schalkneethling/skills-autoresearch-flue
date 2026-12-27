@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AnthropicMessagesClient,
@@ -147,7 +147,7 @@ async function perEvalInputFixture() {
       })
     };
   };
-  return { requestFor };
+  return { root, requestFor };
 }
 
 test("an eval that declares input files gives the producer and the judge only those files", async () => {
@@ -162,6 +162,54 @@ test("an eval that declares input files gives the producer and the judge only th
   expect(judge.prompt).toContain("FIRST_EVAL_INPUT");
   expect(judge.prompt).not.toContain("SECOND_EVAL_INPUT");
   expect(judge.prompt).toContain("Available paths: ./evals, ./input, ./reference, ./output.");
+});
+
+test("the judge sees the input files the producer received, not the project's files as they are now", async () => {
+  const { root, requestFor } = await perEvalInputFixture();
+  const outputFiles = [{ path: "RESULT.md", contents: "Summary\n" }];
+  await buildProduceModelRequest(requestFor(0));
+  await writeFile(join(root, "input", "notes-001", "CHANGELOG.md"), "EDITED_AFTER_THE_PRODUCER_RAN\n");
+
+  const judge = await buildJudgeModelRequest(requestFor(0), outputFiles);
+  expect(judge.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(judge.prompt).not.toContain("EDITED_AFTER_THE_PRODUCER_RAN");
+
+  // A resumed run that runs only the judge builds the request again, and reads the same copy.
+  const resumed = await buildJudgeModelRequest(requestFor(0), outputFiles);
+  expect(resumed.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(resumed.prompt).not.toContain("EDITED_AFTER_THE_PRODUCER_RAN");
+});
+
+test("an input file edited while the producer call is pending does not reach the judge", async () => {
+  const { root, requestFor } = await perEvalInputFixture();
+  const requests: ModelRequest[] = [];
+  const client: ModelClient = {
+    async complete(request) {
+      requests.push(request);
+      if (request.phase?.startsWith("producer")) {
+        await writeFile(join(root, "input", "notes-001", "CHANGELOG.md"), "EDITED_WHILE_THE_PRODUCER_RAN\n");
+        return JSON.stringify({ output_files: [{ path: "RESULT.md", contents: "Summary\n" }] });
+      }
+      return JSON.stringify(score("notes-001", "summarise-changelog", "summarise"));
+    }
+  };
+
+  await new ModelEvalAgent(client).run(requestFor(0));
+
+  const [producer, judge] = requests;
+  expect(producer.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(judge.prompt).toContain("FIRST_EVAL_INPUT");
+  expect(judge.prompt).not.toContain("EDITED_WHILE_THE_PRODUCER_RAN");
+});
+
+test("the judge request fails when the producer's copy of the input files is gone", async () => {
+  const { requestFor } = await perEvalInputFixture();
+  await buildProduceModelRequest(requestFor(0));
+  await rm(join(requestFor(0).sandbox.outputDir, ".phase-workspaces", "producer"), { recursive: true });
+
+  await expect(buildJudgeModelRequest(requestFor(0), [{ path: "RESULT.md", contents: "Summary\n" }])).rejects.toThrow(
+    'Cannot judge eval "notes-001": the copy of the input files its producer received is missing'
+  );
 });
 
 test("an eval without declared input files keeps the shared input directory and a judge that does not see it", async () => {
