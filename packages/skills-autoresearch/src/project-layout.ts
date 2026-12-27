@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, normalize, sep } from "node:path";
 
 /**
  * Canonical locations for generated run artifacts. Keep public paths stable by
@@ -19,6 +19,32 @@ export const RUN_MANIFEST_FILE = "run-manifest.json";
 export const VERIFIER_RESULT_FILE = "verifier-result.json";
 /** Holds runs 2 and later of a phase, one numbered directory each. Run 1 keeps the single-run layout. */
 export const REPEAT_RUNS_DIRECTORY = "repeat-runs";
+/** Holds the copies of project files that each phase of an eval was given, inside that eval's output directory. */
+export const PHASE_WORKSPACES_DIRECTORY = ".phase-workspaces";
+/** Files the harness writes at the top of an eval's output directory, beside the producer's files. */
+const HARNESS_EVAL_OUTPUT_FILES: readonly string[] = [
+  ...PRODUCER_TRANSCRIPTS,
+  ...JUDGE_TRANSCRIPTS,
+  VERIFIER_RESULT_FILE
+];
+export const RESERVED_EVAL_OUTPUT_PATHS = `${PHASE_WORKSPACES_DIRECTORY}/, ${HARNESS_EVAL_OUTPUT_FILES.join(", ")}`;
+
+/**
+ * Whether a producer output path lands on a file or directory the harness
+ * keeps in the eval's output directory. A producer file there would replace a
+ * transcript, a verifier verdict, or the copy of the input files the judge is
+ * shown as "what the producer was given".
+ *
+ * Names are compared without regard to case, because the default macOS and
+ * Windows file systems treat `.Phase-Workspaces` and `.phase-workspaces` as
+ * one directory.
+ */
+export function isReservedEvalOutputPath(path: string): boolean {
+  const [first = "", ...rest] = normalize(path).toLowerCase().split(sep);
+  if (first === PHASE_WORKSPACES_DIRECTORY) return true;
+  return rest.length === 0 && HARNESS_EVAL_OUTPUT_FILES.includes(first);
+}
+
 export const GENERATED_SKILL_FILES = ["RESEARCH.md", ...RESEARCH_TRANSCRIPTS] as const;
 
 export interface ProjectLayout {

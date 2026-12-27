@@ -371,7 +371,9 @@ By default every eval's producer sees every file under `input/`, and the judge s
 Each entry is a file path relative to `input/`. For an eval that declares `input_files`:
 
 - its producer sees only the listed files, so one eval's inputs cannot leak into another eval's prompt;
-- its judge sees the same files, so it can check the output against what the producer was actually given. The judge reads the copy the harness made for the producer, which stays beside the eval's output in `.phase-workspaces/producer/input/`, so a file you edit in `input/` during a run does not change what the judge is shown. A run that has to judge an eval whose copy is gone stops and asks you to remove that eval's output, so the producer runs again.
+- its judge sees the same files, so it can check the output against what the producer was actually given. The judge reads the copy the harness made for the producer, which stays beside the eval's output in `.phase-workspaces/producer/input/`, so a file you edit in `input/` during a run does not change what the judge is shown. A run that has to judge an eval whose copy lacks a declared file stops and asks you to remove that eval's output, so the producer runs again.
+
+The harness keeps its own files in each eval's output directory: the `.phase-workspaces/` folder, the producer and judge transcripts, and `verifier-result.json`. A producer response that names one of those paths as an output file stops the run, because the file would replace a record the harness or the judge relies on.
 
 An empty list gives the producer no input files. An eval without `input_files` keeps the default behavior, so existing projects are unaffected, and one project can mix both kinds. The harness checks the list when it loads the project and stops before any model call when an entry is missing, is not a regular file, leaves `input/`, passes through a symbolic link, or is listed twice.
 

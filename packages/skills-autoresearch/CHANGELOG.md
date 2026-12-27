@@ -22,6 +22,7 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Check the seed skill and guidance skill before the baseline, so a wrong path stops a `research` run before any model call.
 - Reject symbolic links in skill directories and in directories mounted into prompts.
 - Show the judge the input files its eval's producer received, from the copy made for the producer, and not the project's `input/` files as they are when the judge starts.
+- Refuse a producer output file at a path the harness keeps for itself in an eval's output directory: `.phase-workspaces/`, the producer and judge transcripts, and `verifier-result.json`.
 
 ## 0.1.0
 

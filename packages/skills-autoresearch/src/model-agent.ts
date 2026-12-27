@@ -5,7 +5,13 @@ import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { ModelCallRole, ModelUsage } from "./cost.js";
 import { SkillResearcher, SkillResearchRequest } from "./orchestrator.js";
 import { persistResearchArtifact, persistTranscript, withArtifactStage } from "./artifact-lifecycle.js";
-import { GENERATED_SKILL_FILES, projectLayout } from "./project-layout.js";
+import {
+  GENERATED_SKILL_FILES,
+  isReservedEvalOutputPath,
+  PHASE_WORKSPACES_DIRECTORY,
+  projectLayout,
+  RESERVED_EVAL_OUTPUT_PATHS
+} from "./project-layout.js";
 import { DEFAULT_MODEL } from "./model.js";
 import { resolveEvalInputFile } from "./project.js";
 import { resolveContainedPath as resolveContained } from "./contained-path.js";
@@ -362,32 +368,32 @@ export async function buildJudgeModelRequest(
 }
 
 function phaseWorkspaceDir(request: EvalAgentRequest, phase: "producer" | "judge"): string {
-  return join(request.sandbox.outputDir, ".phase-workspaces", phase);
+  return join(request.sandbox.outputDir, PHASE_WORKSPACES_DIRECTORY, phase);
 }
 
 /**
  * The judge prompt presents these as the input files the producer was given,
  * so they come from the copy made for the producer, which stays on disk beside
- * the eval's output. The project's `input/` directory may have changed since:
- * while the producer call was pending, or before a resumed run that runs only
- * the judge.
+ * the eval's output. The project's `input/` directory is read again by every
+ * phase that starts, so a file edited while a run is in progress would
+ * otherwise reach a judge whose producer saw the earlier version.
  *
- * A missing copy is an error. Reading the project's files in its place would
- * show the judge files the producer may never have seen.
+ * A declared file that is missing from the copy is an error. Reading the
+ * project's file in its place, or showing the judge no input files, would
+ * misstate what the producer was given.
  */
 async function copyProducerInputFiles(request: EvalAgentRequest, destinationDir: string): Promise<void> {
-  const producerWorkspace = phaseWorkspaceDir(request, "producer");
-  if (!(await exists(producerWorkspace))) {
-    throw new Error(
-      `Cannot judge eval "${request.evalCase.id}": the copy of the input files its producer received is missing ` +
-        `(${join(producerWorkspace, "input")}). Remove ${request.sandbox.outputDir} so the producer runs again.`
-    );
+  const producerInput = join(phaseWorkspaceDir(request, "producer"), "input");
+  for (const path of request.evalCase.input_files ?? []) {
+    if (!(await exists(resolveEvalInputFile(producerInput, request.evalCase.id, path)))) {
+      throw new Error(
+        `Cannot judge eval "${request.evalCase.id}": the copy of the input files its producer received is missing ` +
+          `(${producerInput}). Remove ${request.sandbox.outputDir} so the producer runs again.`
+      );
+    }
   }
-  const producerInput = join(producerWorkspace, "input");
-  // A project without an input directory gives the producer none, so there is nothing to show the judge.
-  if (!(await exists(producerInput))) return;
   await withArtifactStage(`copy producer input files to ${destinationDir}`, () =>
-    cp(producerInput, destinationDir, { recursive: true, force: false, errorOnExist: true })
+    copyDeclaredInputFiles(request, producerInput, destinationDir)
   );
 }
 
@@ -467,7 +473,20 @@ export function validateModelJudgeResponse(response: unknown, evalCase: EvalCase
   return score;
 }
 
+/**
+ * Writes a producer's files into an eval's output directory, or into the copy
+ * of it that the judge reads. Every path is checked before any file is
+ * written, so a refused response leaves nothing behind.
+ */
 export async function applyOutputFiles(outputDir: string, files: OutputFile[]): Promise<void> {
+  for (const file of files) {
+    if (isReservedEvalOutputPath(file.path)) {
+      throw new Error(
+        `Eval output file "${file.path}" uses a path the harness reserves in an eval's output directory ` +
+          `(${RESERVED_EVAL_OUTPUT_PATHS}).`
+      );
+    }
+  }
   for (const file of files) {
     const destination = resolveContainedPath(outputDir, file.path, "Eval output file");
     await mkdir(dirname(destination), { recursive: true });
