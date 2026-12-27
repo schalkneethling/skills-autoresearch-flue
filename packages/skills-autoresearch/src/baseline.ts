@@ -3,8 +3,19 @@ import { join } from "node:path";
 import { PRODUCER_TRANSCRIPTS } from "./project-layout.js";
 import { EvalScore, EvalScoreSchema, parseWithSchema } from "./schemas.js";
 
+/** One score read from a baseline score file. */
+export interface ImportedScore {
+  score: EvalScore;
+  /** The score file, with the position inside it when the file holds a list of scores. */
+  source: string;
+  /** True when the file used the older score format and the score was converted from it. */
+  converted: boolean;
+}
+
 export interface BaselineImport {
   scores: EvalScore[];
+  /** The same scores as `scores`, each with the file it came from. */
+  scoreEntries: ImportedScore[];
   summaries: Record<string, unknown>;
   analyses: Record<string, string>;
   evalArtefacts: Record<string, BaselineEvalArtefact>;
@@ -58,6 +69,10 @@ function scoreFileIndex(file: string): number {
 
 /** Parses one `scores-N.json`: a current score, a legacy imported score, or a list of either. */
 export function parseScoreFile(raw: unknown, filePath: string): EvalScore[] {
+  return parseScoreEntries(raw, filePath).map((entry) => entry.score);
+}
+
+function parseScoreEntries(raw: unknown, filePath: string): ImportedScore[] {
   if (Array.isArray(raw)) {
     return raw.map((item, index) => parseBaselineScore(item, `${filePath}[${index}]`));
   }
@@ -71,12 +86,12 @@ export function parseScoreFile(raw: unknown, filePath: string): EvalScore[] {
   return [parseBaselineScore(raw, filePath)];
 }
 
-function parseBaselineScore(raw: unknown, filePath: string): EvalScore {
+function parseBaselineScore(raw: unknown, filePath: string): ImportedScore {
   try {
-    return parseWithSchema(EvalScoreSchema, raw, filePath);
+    return { score: parseWithSchema(EvalScoreSchema, raw, filePath), source: filePath, converted: false };
   } catch (schemaError) {
     try {
-      return normalizeLegacyBaselineScore(raw, filePath);
+      return { score: normalizeLegacyBaselineScore(raw, filePath), source: filePath, converted: true };
     } catch (legacyError) {
       throw new AggregateError(
         [schemaError, legacyError],
@@ -157,7 +172,7 @@ export async function importBaselineArtefacts(
   options: { requireSummary?: boolean } = {}
 ): Promise<BaselineImport> {
   const missing: string[] = [];
-  const scores: EvalScore[] = [];
+  const scoreEntries: ImportedScore[] = [];
   const summaries: Record<string, unknown> = {};
   const analyses: Record<string, string> = {};
   const evalArtefacts: Record<string, BaselineEvalArtefact> = {};
@@ -192,7 +207,7 @@ export async function importBaselineArtefacts(
   for (const scoreFile of scoreFiles) {
     const scorePath = join(baselineDir, scoreFile);
     const raw = JSON.parse(await readFile(scorePath, "utf8")) as unknown;
-    scores.push(...parseScoreFile(raw, scorePath));
+    scoreEntries.push(...parseScoreEntries(raw, scorePath));
   }
 
   for (const summaryFile of baselineFiles.filter((file) => /^summary(?:-.+)?\.json$/.test(file))) {
@@ -211,5 +226,12 @@ export async function importBaselineArtefacts(
     analyses[key] = await readFile(analysisPath, "utf8");
   }
 
-  return { scores, summaries, analyses, evalArtefacts, missing };
+  return {
+    scores: scoreEntries.map((entry) => entry.score),
+    scoreEntries,
+    summaries,
+    analyses,
+    evalArtefacts,
+    missing
+  };
 }

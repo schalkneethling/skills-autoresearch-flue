@@ -641,6 +641,23 @@ Each score file must match the `EvalScore` shape:
 }
 ```
 
+### What an imported baseline must pass
+
+The baseline's scores decide which iterations count as regressions, so `smoke` and `research` check every imported score the way the harness checks its own, and stop with the file's path and the reason when one fails:
+
+| Check                                                                                                                                 | Example of a rejected file                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| The score passes the [score checks](#score-checks).                                                                                   | `total_score` is 0.2 and its one dimension scores 0.9.                          |
+| The score is for an eval in `evals/eval-cases.json`, and each eval has one score per run.                                             | A score is left over from an eval you removed.                                  |
+| With a [verifier](#verifier) configured, the score records the verifier's verdict, and that verdict matches the one stored beside it. | The baseline was generated before you added the verifier, or assembled by hand. |
+| Without a verifier configured, the score records no verdict.                                                                          | The baseline was generated with a verifier that `config.json` no longer has.    |
+
+The same checks run on every run of a repeated baseline (`runs_per_eval` above 1).
+
+A baseline you assemble by hand has no producer transcript for the verifier to read, so it cannot be imported into a project that configures a verifier. Generate that baseline with the [`baseline` command](#generate-an-initial-baseline).
+
+Score files in the format the first versions of the harness wrote (`scores` and `composite_score` in place of `dimensions` and `total_score`) are converted and then checked like any other. The conversion gives every dimension a maximum of 3 and uses the eval type as the track id, so such a file passes only when the project is configured that way. Otherwise, rewrite it in the shape above or generate a new baseline.
+
 ## Credentials
 
 Model-backed runs use Varlock and 1Password. See [alpha-run.md](alpha-run.md) for the expected `dev/anthropic/api_key` setup.
@@ -948,7 +965,7 @@ Both are warnings. The run continues.
 
 ### Score checks
 
-The harness rejects a score before persisting it when its numbers disagree. A score must name the configured eval, eval type and track; carry each configured scoring dimension exactly once with the configured `max_score`; keep each dimension's `score` at or below its `max_score`; have a `max_score` equal to the sum of the configured dimensions; and have a `total_score` equal to the sum of its dimension scores. The same checks apply to a fresh judge response, a file-backed score, and a score reused by `--resume`. A hand-assembled baseline imported with `smoke` or `research` is not checked this way, because legacy baselines use a different scoring shape.
+The harness rejects a score before persisting it when its numbers disagree. A score must name the configured eval, eval type and track; carry each configured scoring dimension exactly once with the configured `max_score`; keep each dimension's `score` at or below its `max_score`; have a `max_score` equal to the sum of the configured dimensions; and have a `total_score` equal to the sum of its dimension scores. The same checks apply to a fresh judge response, a file-backed score, a score reused by `--resume`, and every score of a baseline imported by `smoke` or `research`. See [what an imported baseline must pass](#what-an-imported-baseline-must-pass).
 
 ## Inspect Results
 
