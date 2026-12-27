@@ -23,7 +23,6 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Reject symbolic links in skill directories and in directories mounted into prompts.
 - Show the judge the input files its eval's producer received, from the copy made for the producer, and not the project's `input/` files as they are when the judge starts.
 
-
 ## 0.1.0
 
 - Establish the installable Skills Autoresearch CLI package.
