@@ -22,6 +22,7 @@ import {
   type RunSummary
 } from "../repeat-runs.js";
 import { parseScoreFile } from "../baseline.js";
+import { detailCarriesVerifierOutput, isInVerifierWorkspace } from "../verifier.js";
 import { readBoundedRegularFile } from "../bounded-file.js";
 import { buildDeterminizationAnalysisPrompt } from "./analysis-prompt.js";
 import { compareCodePoints } from "./canonical.js";
@@ -301,13 +302,35 @@ function mayReadVerifierOutput(config: ProjectConfig): boolean {
 }
 
 /**
- * Every file with the verdict file's name is left out, not only
+ * The files that can hold what the verifier command printed or wrote: the
+ * verdict file, and anything in the verifier's workspace, where the command
+ * runs and may leave files of its own.
+ *
+ * Every file with the verdict file's name is matched, not only
  * `outputs/<eval id>/verifier-result.json`, so a producer file of that name in
  * a subdirectory is hidden too. That errs toward hiding and needs no knowledge
  * of the eval ids.
  */
-function isVerifierResult(path: string): boolean {
-  return path.split("/").at(-1) === VERIFIER_RESULT_FILE;
+function holdsVerifierOutput(path: string): boolean {
+  return path.split("/").at(-1) === VERIFIER_RESULT_FILE || isInVerifierWorkspace(path);
+}
+
+/**
+ * A score file is sent to the determinizer whole. Scores written while
+ * `show_output_to_researcher` was on carry the verifier's output in
+ * `verification.detail`, so a project that has since turned the setting off
+ * would still send it. Resuming a run stops in the same state.
+ */
+async function assertScoresHideVerifierOutput(directory: string): Promise<void> {
+  for (const score of await readScoreFiles(directory)) {
+    if (detailCarriesVerifierOutput(score.verification?.detail)) {
+      throw new Error(
+        `Cannot write a determinization report: the score for eval "${score.eval_id}" in ${directory} holds verifier output, ` +
+          "but verifier.show_output_to_researcher is off, so the determinizer may not read it. " +
+          "Set it to true, or start a fresh run, which writes scores without that output."
+      );
+    }
+  }
 }
 
 async function prepareInputs(
@@ -319,7 +342,8 @@ async function prepareInputs(
   catalogFiles: string[]
 ): Promise<PreparedInputs> {
   const selections: SourceSelection[] = [];
-  const readable = (path: string) => mayReadVerifierOutput(config) || !isVerifierResult(path);
+  const hideVerifierOutput = !mayReadVerifierOutput(config);
+  const readable = (path: string) => !hideVerifierOutput || !holdsVerifierOutput(path);
   const skillPaths = (await listRegularFiles(skillDir)).filter(
     (path) => !GENERATED_SKILL_FILES.includes(path.split("/").at(-1) as (typeof GENERATED_SKILL_FILES)[number])
   );
@@ -339,6 +363,7 @@ async function prepareInputs(
   const iterationRoot = dirname(skillDir);
   const isIteration = dirname(iterationRoot) === projectLayout(projectRoot).iterationsDir;
   if (isIteration) {
+    if (hideVerifierOutput) await assertScoresHideVerifierOutput(iterationRoot);
     const iterationPaths = (await optionalDirectoryFiles(iterationRoot)).filter(
       (path) =>
         readable(path) &&
@@ -352,6 +377,7 @@ async function prepareInputs(
     }
   } else {
     const baselineRoot = projectLayout(projectRoot).baselineDir;
+    if (hideVerifierOutput) await assertScoresHideVerifierOutput(baselineRoot);
     const baselinePaths = (await optionalDirectoryFiles(baselineRoot)).filter(
       (path) =>
         readable(path) &&

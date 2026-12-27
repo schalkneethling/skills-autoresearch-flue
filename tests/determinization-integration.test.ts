@@ -421,9 +421,21 @@ test("post-run selection keeps the earlier iteration when a later gain is inside
 });
 
 const HIDDEN_CHECK_OUTPUT = "hidden-check-7f3a: expected section 'Rollback plan'";
+/** A hidden test file the verifier command copied into its workspace and left there. */
+const HIDDEN_CHECK_SOURCE = "hidden-check-source-91c2";
+const ENDED_WITHOUT_OUTPUT = "Verifier exited with code 1.";
 
-/** One iteration whose eval failed the verifier, in run 1 and in a repeated run 2, and what the determinizer was sent. */
-async function determinizeAfterFailedHiddenCheck(showOutputToResearcher: boolean | undefined) {
+interface FailedHiddenCheckOptions {
+  showOutputToResearcher?: boolean;
+  /** Where the failed eval was run: an iteration (the default), or the baseline of a project with no iteration. */
+  phase?: "iteration" | "baseline";
+  /** The `verification.detail` of the failed eval's score. */
+  scoreDetail?: string;
+}
+
+/** One eval that failed the verifier, in run 1 and in a repeated run 2, and what the determinizer was sent. */
+async function determinizeAfterFailedHiddenCheck(options: FailedHiddenCheckOptions = {}) {
+  const { showOutputToResearcher, phase = "iteration", scoreDetail = ENDED_WITHOUT_OUTPUT } = options;
   const root = await tempProject("det-verifier-output-");
   await writeFixture(
     root,
@@ -436,14 +448,29 @@ async function determinizeAfterFailedHiddenCheck(showOutputToResearcher: boolean
     },
     syntheticEvals
   );
-  const iteration = join(root, "workspace", "iterations", "1");
-  await mkdir(join(iteration, "skill"), { recursive: true });
-  await writeFile(join(iteration, "skill", "SKILL.md"), "# Iteration 1\n");
-  await writeFile(join(iteration, "summary.json"), JSON.stringify({ overall: { normalizedScore: 0.25 } }));
-  for (const outputs of [join(iteration, "outputs"), join(iteration, "repeat-runs", "2", "outputs")]) {
+  await mkdir(join(root, "seed-skill"));
+  await writeFile(join(root, "seed-skill", "SKILL.md"), "# Seed\n");
+  // An iteration keeps its eval output under outputs/, and the baseline keeps each eval's directory at its top.
+  const phaseDir =
+    phase === "iteration" ? join(root, "workspace", "iterations", "1") : join(root, "workspace", "baseline");
+  const outputsIn = (runDir: string) => (phase === "iteration" ? join(runDir, "outputs") : runDir);
+  if (phase === "iteration") {
+    await mkdir(join(phaseDir, "skill"), { recursive: true });
+    await writeFile(join(phaseDir, "skill", "SKILL.md"), "# Iteration 1\n");
+  }
+  await mkdir(phaseDir, { recursive: true });
+  await writeFile(join(phaseDir, "summary.json"), JSON.stringify({ overall: { normalizedScore: 0.25 } }));
+  await writeFile(
+    join(phaseDir, "scores-0.json"),
+    JSON.stringify({
+      ...score("notes-001", "summarise-changelog", "summarise", 0.25),
+      verification: { passed: false, judge_total_score: 0.25, failed_score_cap: 0.25, detail: scoreDetail }
+    })
+  );
+  for (const outputs of [outputsIn(phaseDir), outputsIn(join(phaseDir, "repeat-runs", "2"))]) {
     const evalOutput = join(outputs, "notes-001");
-    await mkdir(evalOutput, { recursive: true });
-    await writeFile(join(evalOutput, "RESULT.md"), "Producer output: parser added.\n");
+    await mkdir(join(evalOutput, "output"), { recursive: true });
+    await writeFile(join(evalOutput, "output", "RESULT.md"), "Producer output: parser added.\n");
     await writeFile(
       join(evalOutput, "verifier-result.json"),
       JSON.stringify({
@@ -457,6 +484,10 @@ async function determinizeAfterFailedHiddenCheck(showOutputToResearcher: boolean
         output_files: []
       })
     );
+    // The verifier runs in a copy of the eval's output, and whatever it writes there stays on disk.
+    const verifierWorkspace = join(evalOutput, ".phase-workspaces", "verifier", "output");
+    await mkdir(verifierWorkspace, { recursive: true });
+    await writeFile(join(verifierWorkspace, "hidden.test.mjs"), `// ${HIDDEN_CHECK_SOURCE}\n`);
   }
 
   const prompts: string[] = [];
@@ -470,8 +501,8 @@ async function determinizeAfterFailedHiddenCheck(showOutputToResearcher: boolean
     }
   };
   const outputRoot = await tempProject("det-verifier-output-report-");
-  await runDeterminizationReport({ projectRoot: root, catalogRoot, outputRoot, transport });
-  return { prompt: prompts.join("\n"), artifacts: await readTree(outputRoot) };
+  const report = runDeterminizationReport({ projectRoot: root, catalogRoot, outputRoot, transport });
+  return { report, phaseDir, prompts, prompt: async () => (await report, prompts.join("\n")), outputRoot };
 }
 
 async function readTree(root: string): Promise<string> {
@@ -480,28 +511,63 @@ async function readTree(root: string): Promise<string> {
   return (await Promise.all(files.map((file) => readFile(file, "utf8")))).join("\n");
 }
 
-test.each([
-  ["by default", undefined],
-  ["when the project hides it from the researcher", false]
-])("the determinizer is not sent verifier output %s", async (_name, showOutputToResearcher) => {
-  const { prompt, artifacts } = await determinizeAfterFailedHiddenCheck(showOutputToResearcher);
+describe.each(["iteration", "baseline"] as const)("verifier output of a failed eval in the %s", (phase) => {
+  test.each([
+    ["by default", undefined],
+    ["when the project hides it from the researcher", false]
+  ])("is not sent to the determinizer %s", async (_name, showOutputToResearcher) => {
+    const run = await determinizeAfterFailedHiddenCheck({ phase, showOutputToResearcher });
+    const prompt = await run.prompt();
+    const artifacts = await readTree(run.outputRoot);
 
-  expect(prompt).not.toContain("hidden-check-7f3a");
-  expect(prompt).not.toContain("verifier-result.json");
-  // The files written for a person, and for an agent to act on, are built from that prompt and its answer.
-  expect(artifacts).not.toContain("hidden-check-7f3a");
-  // The producer's own output still reaches the determinizer, from run 1 and from the repeated run.
-  expect(prompt).toContain("outputs/notes-001/RESULT.md");
-  expect(prompt).toContain("repeat-runs/2/outputs/notes-001/RESULT.md");
-  expect(prompt).toContain("Producer output: parser added.");
+    expect(prompt).not.toContain("hidden-check-7f3a");
+    expect(prompt).not.toContain("verifier-result.json");
+    // Files the verifier command left in its workspace, such as a copied hidden test, stay out too.
+    expect(prompt).not.toContain(HIDDEN_CHECK_SOURCE);
+    expect(prompt).not.toContain(".phase-workspaces/verifier");
+    // The files written for a person, and for an agent to act on, are built from that prompt and its answer.
+    expect(artifacts).not.toContain("hidden-check-7f3a");
+    expect(artifacts).not.toContain(HIDDEN_CHECK_SOURCE);
+    // The producer's own output still reaches the determinizer, and so does how the verifier ended.
+    expect(prompt).toContain("notes-001/output/RESULT.md");
+    expect(prompt).toContain("Producer output: parser added.");
+    expect(prompt).toContain(ENDED_WITHOUT_OUTPUT);
+  });
+
+  test("is sent to the determinizer when the project shows it to the researcher", async () => {
+    const run = await determinizeAfterFailedHiddenCheck({
+      phase,
+      showOutputToResearcher: true,
+      scoreDetail: `${ENDED_WITHOUT_OUTPUT}\n${HIDDEN_CHECK_OUTPUT}`
+    });
+    const prompt = await run.prompt();
+
+    expect(prompt).toContain(HIDDEN_CHECK_OUTPUT);
+    expect(prompt).toContain(HIDDEN_CHECK_SOURCE);
+  });
+
+  test("stops the report when a score still holds it from a run that showed it", async () => {
+    // The scores were written while show_output_to_researcher was true, and the project has since turned it off.
+    const run = await determinizeAfterFailedHiddenCheck({
+      phase,
+      showOutputToResearcher: false,
+      scoreDetail: `${ENDED_WITHOUT_OUTPUT}\n${HIDDEN_CHECK_OUTPUT}`
+    });
+
+    await expect(run.report).rejects.toThrow(
+      `Cannot write a determinization report: the score for eval "notes-001" in ${run.phaseDir} holds verifier output, ` +
+        "but verifier.show_output_to_researcher is off"
+    );
+    expect(run.prompts).toHaveLength(0);
+  });
 });
 
-test("the determinizer is sent verifier output when the project shows it to the researcher", async () => {
-  const { prompt } = await determinizeAfterFailedHiddenCheck(true);
+test("an iteration's verdict files reach the determinizer when the project shows verifier output", async () => {
+  const run = await determinizeAfterFailedHiddenCheck({ showOutputToResearcher: true });
+  const prompt = await run.prompt();
 
   expect(prompt).toContain("outputs/notes-001/verifier-result.json");
   expect(prompt).toContain("repeat-runs/2/outputs/notes-001/verifier-result.json");
-  expect(prompt).toContain(HIDDEN_CHECK_OUTPUT);
 });
 
 test("direct-model and Flue transports preserve their role boundary", async () => {
