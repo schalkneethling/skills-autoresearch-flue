@@ -91,7 +91,9 @@ function parseBaselineScore(raw: unknown, filePath: string): ImportedScore {
     return { score: parseWithSchema(EvalScoreSchema, raw, filePath), source: filePath, converted: false };
   } catch (schemaError) {
     try {
-      return { score: normalizeLegacyBaselineScore(raw, filePath), source: filePath, converted: true };
+      // The converter copies numbers as they are, so the result still has to pass the schema, for example score >= 0.
+      const score = parseWithSchema(EvalScoreSchema, normalizeLegacyBaselineScore(raw, filePath), filePath);
+      return { score, source: filePath, converted: true };
     } catch (legacyError) {
       throw new AggregateError(
         [schemaError, legacyError],

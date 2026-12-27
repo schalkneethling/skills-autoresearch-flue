@@ -11,9 +11,13 @@ const REMEDY =
   "Correct the file, or move workspace/baseline aside and generate a new baseline with the baseline command.";
 
 /** A baseline assembled by hand: score files, a summary, and a task, input and output per eval. */
-async function handAssembledBaseline(scoreFiles: unknown[], config: unknown = syntheticConfig) {
+async function handAssembledBaseline(
+  scoreFiles: unknown[],
+  config: unknown = syntheticConfig,
+  evals: unknown = syntheticEvals
+) {
   const root = await tempProject("baseline-import-");
-  await writeFixture(root, config, syntheticEvals);
+  await writeFixture(root, config, evals);
   const baselineDir = join(root, "workspace", "baseline");
   const evalDir = join(baselineDir, "notes-001");
   await mkdir(join(evalDir, "input"), { recursive: true });
@@ -85,6 +89,27 @@ test("a score in the older format is checked like any other, and the error says 
     `Imported baseline score ${scorePath(0)} has track_id "summarise-changelog", expected "summarise". ` +
       "The file uses the older score format, which the harness converts with a maximum of 3 for every dimension " +
       `and the eval type as the track id. ${REMEDY}`
+  );
+});
+
+test("a converted score must still pass the score schema", async () => {
+  // A project configured the way the conversion assumes: the track id is the eval type, and the dimension's maximum is 3.
+  const config = { ...syntheticConfig, tracks: [{ ...syntheticConfig.tracks[0], id: "summarise-changelog" }] };
+  const evals = {
+    evals: [{ ...syntheticEvals.evals[0], scoring_dimensions: [{ id: "clarity", label: "Clarity", max_score: 3 }] }]
+  };
+  const olderFormat = (clarity: number) => ({
+    eval_id: "notes-001",
+    eval_type: "summarise-changelog",
+    scores: { clarity: { score: clarity, justification: "Old" } }
+  });
+
+  const accepted = await handAssembledBaseline([olderFormat(2)], config, evals);
+  expect((await importBaseline(accepted.root)).baselineScores[0]).toMatchObject({ total_score: 2, max_score: 3 });
+
+  const negative = await handAssembledBaseline([olderFormat(-1)], config, evals);
+  await expect(importBaseline(negative.root)).rejects.toThrow(
+    `Invalid baseline score ${negative.scorePath(0)}: neither current nor legacy validation succeeded`
   );
 });
 

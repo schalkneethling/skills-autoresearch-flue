@@ -600,7 +600,7 @@ Hiding the output covers the score, which is the only place the harness copies i
 
 Changing this setting changes `config.json`, so a run started under the other setting cannot be resumed; see [Run manifest](#run-manifest).
 
-`--resume` reuses a persisted verdict only when its command and output-file hashes still match; a verdict that does not match stops the run with an `Invalid verifier result` error, it is not run again. Resume also checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is not verified; generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
+`--resume` reuses a persisted verdict only when its command and output-file hashes still match; a verdict that does not match stops the run with an `Invalid verifier result` error, it is not run again. Resume also checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is checked against its stored verdicts in the same way, and the verifier is not run on it; see [what an imported baseline must pass](#what-an-imported-baseline-must-pass). Generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
 
 ## Baseline
 
