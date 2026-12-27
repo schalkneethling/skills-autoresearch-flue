@@ -2,7 +2,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { estimateUsageCostUsd, type ModelUsage } from "../cost.js";
 import { resolveBundledCatalogRoot } from "../package-resources.js";
-import { GENERATED_SKILL_FILES, projectLayout } from "../project-layout.js";
+import { GENERATED_SKILL_FILES, projectLayout, VERIFIER_RESULT_FILE } from "../project-layout.js";
 import { evalSplit, type EvalSplit } from "../eval-split.js";
 import {
   EvalCasesFileSchema,
@@ -285,14 +285,41 @@ function assertSeparateRoot(projectRoot: string, contextRoot: string): void {
   }
 }
 
+/**
+ * A project hides what its verifier printed (`verifier.show_output_to_researcher`
+ * is off, the default) so that the verifier can run checks the skill must pass
+ * without their failure messages being readable. The determinizer does not edit
+ * the skill, but its rationale is written into `prompts/research.md`, which is
+ * meant to be handed to an agent that does. So the same setting decides
+ * whether the determinizer reads the verdict files, which hold that output.
+ *
+ * The score files stay selected under both settings. They record that an eval
+ * failed verification and how the verifier ended.
+ */
+function mayReadVerifierOutput(config: ProjectConfig): boolean {
+  return config.verifier?.show_output_to_researcher === true;
+}
+
+/**
+ * Every file with the verdict file's name is left out, not only
+ * `outputs/<eval id>/verifier-result.json`, so a producer file of that name in
+ * a subdirectory is hidden too. That errs toward hiding and needs no knowledge
+ * of the eval ids.
+ */
+function isVerifierResult(path: string): boolean {
+  return path.split("/").at(-1) === VERIFIER_RESULT_FILE;
+}
+
 async function prepareInputs(
   projectRoot: string,
+  config: ProjectConfig,
   skillDir: string,
   catalogRoot: string,
   contextRoot: string | undefined,
   catalogFiles: string[]
 ): Promise<PreparedInputs> {
   const selections: SourceSelection[] = [];
+  const readable = (path: string) => mayReadVerifierOutput(config) || !isVerifierResult(path);
   const skillPaths = (await listRegularFiles(skillDir)).filter(
     (path) => !GENERATED_SKILL_FILES.includes(path.split("/").at(-1) as (typeof GENERATED_SKILL_FILES)[number])
   );
@@ -314,10 +341,11 @@ async function prepareInputs(
   if (isIteration) {
     const iterationPaths = (await optionalDirectoryFiles(iterationRoot)).filter(
       (path) =>
-        path === "summary.json" ||
-        /^scores-\d+\.json$/u.test(path) ||
-        path.split("/").some((segment) => segment === "outputs" || segment === "input") ||
-        path.split("/").at(-1) === "task.md"
+        readable(path) &&
+        (path === "summary.json" ||
+          /^scores-\d+\.json$/u.test(path) ||
+          path.split("/").some((segment) => segment === "outputs" || segment === "input") ||
+          path.split("/").at(-1) === "task.md")
     );
     if (iterationPaths.length) {
       selections.push({ namespace: "evaluation", root: iterationRoot, paths: iterationPaths });
@@ -326,10 +354,11 @@ async function prepareInputs(
     const baselineRoot = projectLayout(projectRoot).baselineDir;
     const baselinePaths = (await optionalDirectoryFiles(baselineRoot)).filter(
       (path) =>
-        path === "summary.json" ||
-        /^scores-\d+\.json$/u.test(path) ||
-        path.split("/").some((segment) => segment === "output" || segment === "input") ||
-        path.split("/").at(-1) === "task.md"
+        readable(path) &&
+        (path === "summary.json" ||
+          /^scores-\d+\.json$/u.test(path) ||
+          path.split("/").some((segment) => segment === "output" || segment === "input") ||
+          path.split("/").at(-1) === "task.md")
     );
     if (baselinePaths.length) selections.push({ namespace: "evaluation", root: baselineRoot, paths: baselinePaths });
   }
@@ -379,7 +408,14 @@ export async function runDeterminizationReport(
   const catalog = await loadDeterministicAssetCatalog(catalogIndexPath);
   const catalogFiles = ["catalog.json", ...catalog.files];
   await createSourceManifest([{ namespace: "catalog", root: catalogRoot, paths: catalogFiles }]);
-  const prepared = await prepareInputs(projectRoot, selected.dir, catalogRoot, options.contextRoot, catalogFiles);
+  const prepared = await prepareInputs(
+    projectRoot,
+    config,
+    selected.dir,
+    catalogRoot,
+    options.contextRoot,
+    catalogFiles
+  );
   await assertAnalysisArtifactBoundary(
     options.outputRoot ?? projectLayout(projectRoot).determinizationDir,
     prepared.selections
@@ -428,7 +464,14 @@ export async function resumeDeterminizationReport(
   const model = resolveDeterminizerModel(config);
   const catalog = await loadDeterministicAssetCatalog(join(catalogRoot, "catalog.json"));
   const catalogFiles = ["catalog.json", ...catalog.files];
-  const prepared = await prepareInputs(projectRoot, selected.dir, catalogRoot, options.contextRoot, catalogFiles);
+  const prepared = await prepareInputs(
+    projectRoot,
+    config,
+    selected.dir,
+    catalogRoot,
+    options.contextRoot,
+    catalogFiles
+  );
   const result = await resumeAnalysisArtifacts({
     outputRoot: options.outputRoot ?? projectLayout(projectRoot).determinizationDir,
     selections: prepared.selections,

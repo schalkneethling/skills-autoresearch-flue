@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { main } from "../packages/skills-autoresearch/src/cli.js";
 import { runDeterminizationReport } from "../packages/skills-autoresearch/src/determinization/run.js";
@@ -418,6 +418,90 @@ test("post-run selection keeps the earlier iteration when a later gain is inside
   });
 
   expect(result.selectedSkillDir).toBe(join(root, "workspace", "iterations", "1", "skill"));
+});
+
+const HIDDEN_CHECK_OUTPUT = "hidden-check-7f3a: expected section 'Rollback plan'";
+
+/** One iteration whose eval failed the verifier, in run 1 and in a repeated run 2, and what the determinizer was sent. */
+async function determinizeAfterFailedHiddenCheck(showOutputToResearcher: boolean | undefined) {
+  const root = await tempProject("det-verifier-output-");
+  await writeFixture(
+    root,
+    {
+      ...syntheticConfig,
+      verifier: {
+        command: ["node", "verify.mjs"],
+        ...(showOutputToResearcher !== undefined && { show_output_to_researcher: showOutputToResearcher })
+      }
+    },
+    syntheticEvals
+  );
+  const iteration = join(root, "workspace", "iterations", "1");
+  await mkdir(join(iteration, "skill"), { recursive: true });
+  await writeFile(join(iteration, "skill", "SKILL.md"), "# Iteration 1\n");
+  await writeFile(join(iteration, "summary.json"), JSON.stringify({ overall: { normalizedScore: 0.25 } }));
+  for (const outputs of [join(iteration, "outputs"), join(iteration, "repeat-runs", "2", "outputs")]) {
+    const evalOutput = join(outputs, "notes-001");
+    await mkdir(evalOutput, { recursive: true });
+    await writeFile(join(evalOutput, "RESULT.md"), "Producer output: parser added.\n");
+    await writeFile(
+      join(evalOutput, "verifier-result.json"),
+      JSON.stringify({
+        eval_id: "notes-001",
+        command: ["node", "verify.mjs"],
+        passed: false,
+        exit_code: 1,
+        timed_out: false,
+        stdout: HIDDEN_CHECK_OUTPUT,
+        stderr: HIDDEN_CHECK_OUTPUT,
+        output_files: []
+      })
+    );
+  }
+
+  const prompts: string[] = [];
+  const response = { schema_version: "1.0.0", opportunities: [] };
+  const transport: DeterminizationTransport = {
+    name: "capturing",
+    makesModelCall: false,
+    async analyze(request) {
+      prompts.push(request.prompt);
+      return { response, transcript: { request, response } };
+    }
+  };
+  const outputRoot = await tempProject("det-verifier-output-report-");
+  await runDeterminizationReport({ projectRoot: root, catalogRoot, outputRoot, transport });
+  return { prompt: prompts.join("\n"), artifacts: await readTree(outputRoot) };
+}
+
+async function readTree(root: string): Promise<string> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+  return (await Promise.all(files.map((file) => readFile(file, "utf8")))).join("\n");
+}
+
+test.each([
+  ["by default", undefined],
+  ["when the project hides it from the researcher", false]
+])("the determinizer is not sent verifier output %s", async (_name, showOutputToResearcher) => {
+  const { prompt, artifacts } = await determinizeAfterFailedHiddenCheck(showOutputToResearcher);
+
+  expect(prompt).not.toContain("hidden-check-7f3a");
+  expect(prompt).not.toContain("verifier-result.json");
+  // The files written for a person, and for an agent to act on, are built from that prompt and its answer.
+  expect(artifacts).not.toContain("hidden-check-7f3a");
+  // The producer's own output still reaches the determinizer, from run 1 and from the repeated run.
+  expect(prompt).toContain("outputs/notes-001/RESULT.md");
+  expect(prompt).toContain("repeat-runs/2/outputs/notes-001/RESULT.md");
+  expect(prompt).toContain("Producer output: parser added.");
+});
+
+test("the determinizer is sent verifier output when the project shows it to the researcher", async () => {
+  const { prompt } = await determinizeAfterFailedHiddenCheck(true);
+
+  expect(prompt).toContain("outputs/notes-001/verifier-result.json");
+  expect(prompt).toContain("repeat-runs/2/outputs/notes-001/verifier-result.json");
+  expect(prompt).toContain(HIDDEN_CHECK_OUTPUT);
 });
 
 test("direct-model and Flue transports preserve their role boundary", async () => {

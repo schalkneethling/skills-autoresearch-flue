@@ -14,6 +14,7 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Add the `split` command, which chooses the test evals at random, keeps one train eval in every track, and marks them in `evals/eval-cases.json` without changing the file's layout.
 - Reject a project in which two evals share an id.
 - Fix two acceptance comparisons that depended on floating-point error when a gain equals `noise_margin` exactly.
+- Stop `determinize report` sending verifier output to the determinizer model when `verifier.show_output_to_researcher` is off.
 - Add the optional `verifier` config field, a deterministic check that can cap an eval's score.
 - Add the optional `input_files` eval field, which limits the input files a producer and judge see.
 - Record a run manifest of input fingerprints, which `--resume` checks before continuing a run.
