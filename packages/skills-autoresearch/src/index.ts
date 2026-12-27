@@ -10,6 +10,7 @@ export * from "./orchestrator.js";
 export * from "./skill-snapshot.js";
 export * from "./calibration.js";
 export * from "./eval-split.js";
+export * from "./split-command.js";
 export * from "./evaluation.js";
 export * from "./adapters.js";
 export * from "./logger.js";

@@ -431,9 +431,39 @@ Every `summary.json` gains a `splits` object with the two scores and the eval id
 }
 ```
 
+#### Choose the test evals with `split`
+
+Choose the test evals at random, not by hand. A hand-picked test set tends to be the easy evals or the hard ones, and then the test score no longer says how the skill does on an unseen input in general.
+
+The `split` command chooses them and marks them in `evals/eval-cases.json`. It calls no model:
+
+```bash
+pnpm run autoresearch -- split --project path/to/my-autoresearch-project
+```
+
+```text
+Split complete: 4 train evals, 2 test evals (notes-001, notes-002); seed 42; wrote /path/to/my-autoresearch-project/evals/eval-cases.json
+```
+
+| Option                | Effect                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| `--test-fraction <n>` | The share of the evals to hold out, above 0 and below 1. The default is one third.        |
+| `--seed <integer>`    | Chooses the same split again. The default is a random seed, which the result line prints. |
+| `--replace`           | Chooses again when the project already has test evals.                                    |
+
+How it chooses:
+
+- **The fraction is a share of all the evals, spread over the tracks by their size.** It is not a share of each track. Evals are whole, so with small tracks some give up more than the fraction and others give up none: five tracks of two evals at `--test-fraction 0.3` give three test evals, one from each of three tracks.
+- **Every track keeps a train eval**, so a track with a single eval never gives up one.
+- **The result line names every eval type that got no test eval**, whether the track has a single eval or the fraction did not reach it. The test score says nothing about those tracks. Add evals to the track or raise `--test-fraction`, then split again with `--replace`.
+- **The seed, the fraction and the eval ids decide the result.** The same `--seed` and the same `--test-fraction` choose the same evals again, whatever their order in the file. Adding, removing or renaming an eval changes the choice. The run log records the seed, the fraction and the chosen evals.
+
+The command changes only `split` fields. It adds `"split": "test"` after the `id` of each test eval and keeps the layout of the file as you wrote it, so `git diff` shows one added line per test eval.
+
+Split before you research, not after. The command refuses to run when the project already has test evals, and `--replace` overrides that. Once the researcher has read an eval, holding it out measures nothing new. The same holds for a seed skill (`origin_skill`) that came out of an earlier research run on these evals: it was tuned on evals that are now test evals.
+
 Things to know before you split:
 
-- **Choose the test evals at random**, not by hand, so they are not the easy ones or the hard ones. Roughly a third of the evals is a reasonable start.
 - **A small test set is noisy.** One eval that moves by chance moves the test score a long way. Run [`calibrate`](#measure-scoring-noise): it reports the gap of each set, and its suggested `noise_margin` covers the wider one. If that margin is larger than any gain you expect, add test evals or raise `runs_per_eval`.
 - **A set at its maximum cannot rise.** When the baseline's train score or test score leaves no room to rise by `noise_margin`, the run warns before the first iteration that no iteration can be accepted.
 - **Every eval needs its own id.** The project fails to load when two evals share one, because the id decides which evals the researcher may see.
