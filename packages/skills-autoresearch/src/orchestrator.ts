@@ -2,7 +2,7 @@ import { lstat, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/prom
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AggregateReport } from "./aggregate.js";
-import { importBaselineArtefacts } from "./baseline.js";
+import { importBaselineArtefacts, type ImportedScore } from "./baseline.js";
 import type { CalibrationReport } from "./calibration.js";
 import {
   assertBudgetIsEnforceable,
@@ -50,7 +50,8 @@ import {
 } from "./resume.js";
 import { judgeEval, runEval, runWithConcurrency, verifyOptionsForEval, EvalAgent } from "./runner.js";
 import { applyVerifier } from "./verifier.js";
-import { EvalScore } from "./schemas.js";
+import { validateEvalScore } from "./score.js";
+import { EvalCase, EvalScore } from "./schemas.js";
 
 export type RunEvent =
   | { type: "project-loaded"; root: string }
@@ -390,6 +391,7 @@ async function importRequiredBaseline(
     );
   }
 
+  await assertImportedScoresPassScoreChecks(project, baseline.scoreEntries, project.baselineDir);
   await assertNoExtraRepeatRuns(
     project,
     project.baselineDir,
@@ -412,9 +414,89 @@ async function importRequiredBaseline(
           "Move workspace/baseline aside and generate a new baseline with this config."
       );
     }
+    await assertImportedScoresPassScoreChecks(project, repeat.scoreEntries, runDir);
     runs.push(repeat.scores);
   }
   return runs;
+}
+
+const IMPORTED_SCORE_REMEDY =
+  "Correct the file, or move workspace/baseline aside and generate a new baseline with the baseline command.";
+const OLDER_SCORE_FORMAT_NOTE =
+  "The file uses the older score format, which the harness converts with a maximum of 3 for every dimension " +
+  "and the eval type as the track id. ";
+
+/**
+ * The baseline's scores decide which iterations count as regressions, so an
+ * imported score must pass what every score the harness generates passes: it
+ * describes a configured eval, its numbers agree with each other, and it
+ * carries the project's verifier verdict. `outputRoot` is the directory that
+ * holds this run's eval directories.
+ */
+async function assertImportedScoresPassScoreChecks(
+  project: ProjectInputs,
+  entries: ImportedScore[],
+  outputRoot: string
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const { score, source, converted } of entries) {
+    const subject = `Imported baseline score ${source}`;
+    try {
+      const evalCase = project.evals.evals.find((candidate) => candidate.id === score.eval_id);
+      if (!evalCase) {
+        throw new Error(`${subject} is for eval "${score.eval_id}", which is not in evals/eval-cases.json`);
+      }
+      if (seen.has(score.eval_id)) {
+        throw new Error(`${subject} is a second score for eval "${score.eval_id}" in the same run`);
+      }
+      seen.add(score.eval_id);
+      validateEvalScore(score, evalCase, trackForEval(project.config, evalCase.eval_type), subject);
+      await assertImportedScoreCarriesVerdict(project, evalCase, outputRoot, score, subject);
+    } catch (error) {
+      const reason = (error as Error).message.replace(/\.$/u, "");
+      throw new Error(`${reason}. ${converted ? OLDER_SCORE_FORMAT_NOTE : ""}${IMPORTED_SCORE_REMEDY}`, {
+        cause: error
+      });
+    }
+  }
+}
+
+async function assertImportedScoreCarriesVerdict(
+  project: ProjectInputs,
+  evalCase: EvalCase,
+  outputRoot: string,
+  score: EvalScore,
+  subject: string
+): Promise<void> {
+  if (!project.config.verifier) {
+    if (score.verification) {
+      throw new Error(
+        `${subject} records a verifier verdict, but config.json configures no verifier, ` +
+          "so iterations would be compared with a score they are not held to"
+      );
+    }
+    return;
+  }
+  let mismatch: Awaited<ReturnType<typeof verifierVerdictMismatch>>;
+  try {
+    mismatch = await verifierVerdictMismatch(project, evalCase, outputRoot, score);
+  } catch (error) {
+    throw new Error(`${subject} could not be checked against the verifier verdict: ${(error as Error).message}`, {
+      cause: error
+    });
+  }
+  if (mismatch === "no-verdict") {
+    throw new Error(
+      `${subject}: a verifier is configured, but the score records no verifier verdict, ` +
+        "so the verifier may never have run on this output"
+    );
+  }
+  if (mismatch === "stale-detail") {
+    throw new Error(`${subject}: ${STALE_VERIFIER_DETAIL}`);
+  }
+  if (mismatch === "differs") {
+    throw new Error(`${subject} does not match the verifier verdict stored beside the baseline output`);
+  }
 }
 
 /**
@@ -1069,7 +1151,9 @@ async function inspectConfiguredScores(
           },
           judgeArtifact.value.score
         );
-        assertVerifierDetailIsCurrent(artifact.value, expected, index);
+        if (differsOnlyInVerifierDetail(artifact.value, expected)) {
+          throw staleVerifierDetailOnResume(artifact.value, index);
+        }
         if (!isDeepStrictEqual(artifact.value, expected)) {
           throw new Error(
             `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match judge transcript` +
@@ -1077,23 +1161,17 @@ async function inspectConfiguredScores(
           );
         }
       } else if (project.config.verifier) {
-        // No judge transcript (a custom agent writes none). The verdict must still match the
-        // producer output on disk, so rebuild the score from the judge total the score records.
-        const judgeTotal = artifact.value.verification?.judge_total_score;
-        if (judgeTotal === undefined) {
+        // No judge transcript (a custom agent writes none). The verdict must still match the producer output on disk.
+        const mismatch = await verifierVerdictMismatch(project, evalCase, outputRoot, artifact.value);
+        if (mismatch === "no-verdict") {
           throw new Error(
             `Cannot resume score ${index} for eval "${evalCase.id}": a verifier is configured, but the persisted score records no verifier verdict`
           );
         }
-        const expected = await applyVerifier(
-          {
-            ...verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
-            mode: "reuse-only"
-          },
-          { ...artifact.value, total_score: judgeTotal }
-        );
-        assertVerifierDetailIsCurrent(artifact.value, expected, index);
-        if (!isDeepStrictEqual(artifact.value, expected)) {
+        if (mismatch === "stale-detail") {
+          throw staleVerifierDetailOnResume(artifact.value, index);
+        }
+        if (mismatch === "differs") {
           throw new Error(
             `Cannot resume score ${index} for eval "${evalCase.id}": persisted score does not match the verifier verdict`
           );
@@ -1105,26 +1183,59 @@ async function inspectConfiguredScores(
 }
 
 /**
- * A score written by a harness version that always copied verifier output into
- * `verification.detail` differs from today's score only in that text. Resuming
- * it would hand that output to the researcher, so say what happened instead of
- * reporting a generic mismatch.
+ * Checks a stored score against the verifier verdict on disk when there is no
+ * judge transcript to rebuild the score from. The score records the judge's
+ * total, and that total with the stored verdict applied must give the stored
+ * score. `reuse-only` reads the verdict and never starts the verifier.
+ *
+ * Returns how the score fails, or undefined when it matches. Throws when the
+ * verdict itself cannot be used, for example when its file is missing.
  */
-function assertVerifierDetailIsCurrent(persisted: EvalScore, expected: EvalScore, index: number): void {
-  if (persisted.verification?.detail === expected.verification?.detail) {
-    return;
+async function verifierVerdictMismatch(
+  project: ProjectInputs,
+  evalCase: EvalCase,
+  outputRoot: string,
+  stored: EvalScore
+): Promise<"no-verdict" | "stale-detail" | "differs" | undefined> {
+  const judgeTotal = stored.verification?.judge_total_score;
+  if (judgeTotal === undefined) return "no-verdict";
+  const expected = await applyVerifier(
+    {
+      ...verifyOptionsForEval({ config: project.config, projectRoot: project.root, evalCase, outputRoot }),
+      mode: "reuse-only"
+    },
+    { ...stored, total_score: judgeTotal }
+  );
+  if (differsOnlyInVerifierDetail(stored, expected)) return "stale-detail";
+  return isDeepStrictEqual(stored, expected) ? undefined : "differs";
+}
+
+/**
+ * A score written by a harness version that always copied verifier output into
+ * `verification.detail` differs from today's score only in that text. Reusing
+ * it would hand that output to the researcher, so callers say what happened
+ * instead of reporting a generic mismatch.
+ */
+function differsOnlyInVerifierDetail(stored: EvalScore, expected: EvalScore): boolean {
+  if (stored.verification?.detail === expected.verification?.detail) {
+    return false;
   }
   const withoutDetail = (score: EvalScore) => ({
     ...score,
     verification: score.verification && { ...score.verification, detail: undefined }
   });
-  if (isDeepStrictEqual(withoutDetail(persisted), withoutDetail(expected))) {
-    throw new Error(
-      `Cannot resume score ${index} for eval "${persisted.eval_id}": its verification.detail was written under a different ` +
-        "verifier.show_output_to_researcher setting, or by a harness version that always included verifier output. " +
-        "Start a fresh run so the researcher sees only what the current setting allows."
-    );
-  }
+  return isDeepStrictEqual(withoutDetail(stored), withoutDetail(expected));
+}
+
+const STALE_VERIFIER_DETAIL =
+  "its verification.detail was written under a different verifier.show_output_to_researcher setting, " +
+  "or by a harness version that always included verifier output";
+
+function staleVerifierDetailOnResume(stored: EvalScore, index: number): Error {
+  return new Error(
+    `Cannot resume score ${index} for eval "${stored.eval_id}": ${STALE_VERIFIER_DETAIL}. ` +
+      "Start a fresh run so the researcher sees only what the current setting allows."
+  );
 }
 
 function requireEvalAgent(agent: EvalAgent | undefined, action: string): EvalAgent {
