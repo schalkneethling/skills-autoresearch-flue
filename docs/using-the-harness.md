@@ -656,7 +656,7 @@ The same checks run on every run of a repeated baseline (`runs_per_eval` above 1
 
 A baseline you assemble by hand has no producer transcript for the verifier to read, so it cannot be imported into a project that configures a verifier. Generate that baseline with the [`baseline` command](#generate-an-initial-baseline).
 
-Score files in the format the first versions of the harness wrote (`scores` and `composite_score` in place of `dimensions` and `total_score`) are converted and then checked like any other. The conversion gives every dimension a maximum of 3 and uses the eval type as the track id, so such a file passes only when the project is configured that way. Otherwise, rewrite it in the shape above or generate a new baseline.
+Score files in the format the first versions of the harness wrote (`scores` and `composite_score` in place of `dimensions` and `total_score`) are no longer read. The harness stops and names the file. Rewrite it in the shape above, or generate a new baseline.
 
 ## Credentials
 

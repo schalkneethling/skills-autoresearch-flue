@@ -8,8 +8,6 @@ export interface ImportedScore {
   score: EvalScore;
   /** The score file, with the position inside it when the file holds a list of scores. */
   source: string;
-  /** True when the file used the older score format and the score was converted from it. */
-  converted: boolean;
 }
 
 export interface BaselineImport {
@@ -67,7 +65,7 @@ function scoreFileIndex(file: string): number {
   return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
 }
 
-/** Parses one `scores-N.json`: a current score, a legacy imported score, or a list of either. */
+/** Parses one `scores-N.json`: one score, or a list of scores. */
 export function parseScoreFile(raw: unknown, filePath: string): EvalScore[] {
   return parseScoreEntries(raw, filePath).map((entry) => entry.score);
 }
@@ -87,84 +85,26 @@ function parseScoreEntries(raw: unknown, filePath: string): ImportedScore[] {
 }
 
 function parseBaselineScore(raw: unknown, filePath: string): ImportedScore {
-  try {
-    return { score: parseWithSchema(EvalScoreSchema, raw, filePath), source: filePath, converted: false };
-  } catch (schemaError) {
-    try {
-      // The converter copies numbers as they are, so the result still has to pass the schema, for example score >= 0.
-      const score = parseWithSchema(EvalScoreSchema, normalizeLegacyBaselineScore(raw, filePath), filePath);
-      return { score, source: filePath, converted: true };
-    } catch (legacyError) {
-      throw new AggregateError(
-        [schemaError, legacyError],
-        `Invalid baseline score ${filePath}: neither current nor legacy validation succeeded`,
-        { cause: legacyError }
-      );
-    }
+  if (usesFirstScoreFormat(raw)) {
+    throw new Error(
+      `Invalid baseline score ${filePath}: the file uses the score format of the first harness versions ` +
+        "(`scores` and `composite_score` in place of `dimensions` and `total_score`), which the harness no longer reads. " +
+        "Rewrite it in the current format, or generate a new baseline with the baseline command."
+    );
   }
+  return { score: parseWithSchema(EvalScoreSchema, raw, filePath), source: filePath };
 }
 
-function normalizeLegacyBaselineScore(raw: unknown, filePath: string): EvalScore {
-  if (!raw || typeof raw !== "object") {
-    throw new Error(`Invalid baseline score ${filePath}: expected object`);
-  }
-
-  const score = raw as {
-    eval_id?: unknown;
-    eval_name?: unknown;
-    eval_type?: unknown;
-    scores?: unknown;
-    composite_score?: unknown;
-  };
-
-  if (typeof score.eval_type !== "string" || !score.scores || typeof score.scores !== "object") {
-    throw new Error(`Invalid baseline score ${filePath}: missing eval_type or scores`);
-  }
-
-  const evaluationNumberOffset = 1;
-  const filenameMatch = filePath.match(/scores-(\d+)\.json$/);
-  const evalId =
-    typeof score.eval_id === "number"
-      ? `eval-${score.eval_id}`
-      : typeof score.eval_id === "string"
-        ? score.eval_id
-        : filenameMatch
-          ? `eval-${Number(filenameMatch[1]) + evaluationNumberOffset}`
-          : "";
-
-  if (!evalId) {
-    throw new Error(`Invalid baseline score ${filePath}: missing eval_id`);
-  }
-
-  const dimensions = Object.entries(score.scores as Record<string, unknown>).map(([id, value]) => {
-    if (!value || typeof value !== "object" || typeof (value as { score?: unknown }).score !== "number") {
-      throw new Error(`Invalid baseline score ${filePath}: dimension ${id} is missing numeric score`);
-    }
-    return {
-      id,
-      score: (value as { score: number }).score,
-      max_score: 3,
-      rationale:
-        typeof (value as { justification?: unknown }).justification === "string"
-          ? (value as { justification: string }).justification
-          : "Imported baseline score"
-    };
-  });
-
-  const totalScore =
-    typeof score.composite_score === "number"
-      ? score.composite_score
-      : dimensions.reduce((sum, dimension) => sum + dimension.score, 0) / Math.max(1, dimensions.length);
-
-  return {
-    eval_id: evalId,
-    eval_type: score.eval_type,
-    track_id: score.eval_type,
-    total_score: totalScore,
-    max_score: 3,
-    dimensions,
-    summary: typeof score.eval_name === "string" ? score.eval_name : `Imported ${evalId}`
-  };
+/**
+ * The first harness versions wrote a score as `scores`, an object keyed by
+ * dimension id, with an optional `composite_score`. The harness no longer
+ * converts that format. It is recognized here only so the error can name the
+ * format; the schema alone would list every field that is missing.
+ */
+function usesFirstScoreFormat(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || "dimensions" in raw || !("scores" in raw)) return false;
+  const { scores } = raw as { scores: unknown };
+  return typeof scores === "object" && scores !== null && !Array.isArray(scores);
 }
 
 export async function importBaselineArtefacts(

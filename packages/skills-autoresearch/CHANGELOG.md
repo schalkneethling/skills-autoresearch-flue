@@ -22,6 +22,7 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Keep `expectations` and `scoring_dimensions` out of the producer prompt, so a producer is not graded on reading the judge's criteria.
 - Check the seed skill and guidance skill before the baseline, so a wrong path stops a `research` run before any model call.
 - Reject symbolic links in skill directories and in directories mounted into prompts.
+- Remove the conversion of score files in the format the first harness versions wrote (`scores` and `composite_score`). A baseline that still uses it is refused with a message that names the file; rewrite it in the current format or generate a new baseline.
 
 ## 0.1.0
 

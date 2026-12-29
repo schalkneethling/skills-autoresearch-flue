@@ -24,7 +24,6 @@ docs/
   alpha-run.md                Alpha run and credential workflow.
   using-the-harness.md        User guide for running custom skill projects.
 fixtures/
-  baseline/                   Imported legacy baseline fixture data.
   projects/release-notes-alpha/
                               Committed alpha project fixture, including its role files in roles/.
 packages/
