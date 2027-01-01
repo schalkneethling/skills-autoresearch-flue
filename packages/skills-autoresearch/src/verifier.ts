@@ -1,10 +1,15 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join, normalize, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveContainedPath } from "./contained-path.js";
-import { VERIFIER_RESULT_FILE } from "./project-layout.js";
+import {
+  isReservedEvalOutputPath,
+  PHASE_WORKSPACES_DIRECTORY,
+  RESERVED_EVAL_OUTPUT_PATHS,
+  VERIFIER_RESULT_FILE
+} from "./project-layout.js";
 import { inspectProducerArtifact } from "./resume.js";
 import { verifiedTotalScore } from "./score.js";
 import {
@@ -35,7 +40,6 @@ const MAX_PERSISTED_OUTPUT_CHARS = 4_000;
 /** How much verifier output is copied into the score when `show_output_to_researcher` is on. */
 const MAX_SCORE_DETAIL_CHARS = 2_000;
 const MAX_VERIFIER_OUTPUT_BYTES = 1024 * 1024;
-const PHASE_WORKSPACES_DIRECTORY = ".phase-workspaces";
 /** The harness's own model credential. The verifier's output is persisted, and can be shown to the researcher. */
 const WITHHELD_ENVIRONMENT_VARIABLES = ["ANTHROPIC_API_KEY"];
 
@@ -134,11 +138,10 @@ async function loadOrRunVerifier(options: VerifyEvalOptions, verifier: VerifierC
  */
 function assertNoReservedOutputPaths(outputFiles: OutputFile[], subject: string): void {
   for (const file of outputFiles) {
-    const [first, ...rest] = normalize(file.path).split(sep);
-    if ((first === VERIFIER_RESULT_FILE && rest.length === 0) || first === PHASE_WORKSPACES_DIRECTORY) {
+    if (isReservedEvalOutputPath(file.path)) {
       throw new Error(
         `Cannot verify ${subject}: producer output file "${file.path}" uses a path the harness reserves ` +
-          `(${VERIFIER_RESULT_FILE} and ${PHASE_WORKSPACES_DIRECTORY}/).`
+          `(${RESERVED_EVAL_OUTPUT_PATHS}).`
       );
     }
   }
