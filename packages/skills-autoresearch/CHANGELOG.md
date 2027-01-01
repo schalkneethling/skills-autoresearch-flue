@@ -7,6 +7,7 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Add the `baseline` command, which generates `workspace/baseline/` with model calls and stops before research.
 - Add the `evaluate` command, which scores one skill unchanged into `workspace/evaluations/<label>/` without running the researcher.
 - Add the `runs_per_eval` and `noise_margin` config fields, which repeat every eval and compare mean scores so that scoring noise does not decide a result.
+- Check every score of an imported baseline the way generated scores are checked: its numbers must agree, it must be for a configured eval, and it must carry the verifier's verdict when a verifier is configured. `smoke` and `research` now stop on a baseline score that fails.
 - Reject eval ids that are absolute or contain a `.` or `..` path segment, because they place eval output outside the run's own directory.
 - Add the `calibrate` command, which measures scoring noise into `workspace/calibration/` without touching the baseline, judges run 1 a second time to measure the judge alone, and suggests a `noise_margin`.
 - Report the scoring noise that a repeated baseline measures (lowest, highest, gap) with a suggested `noise_margin`, and warn before research when noise is unmeasured or wider than the room left to `target_score`.
@@ -22,6 +23,8 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Keep `expectations` and `scoring_dimensions` out of the producer prompt, so a producer is not graded on reading the judge's criteria.
 - Check the seed skill and guidance skill before the baseline, so a wrong path stops a `research` run before any model call.
 - Reject symbolic links in skill directories and in directories mounted into prompts.
+- Show the judge the input files its eval's producer received, from the copy made for the producer, and not the project's `input/` files as they are when the judge starts.
+- Refuse a producer output file at a path the harness keeps for itself in an eval's output directory: `.phase-workspaces/`, the producer and judge transcripts, and `verifier-result.json`.
 
 ## 0.1.0
 

@@ -371,7 +371,9 @@ By default every eval's producer sees every file under `input/`, and the judge s
 Each entry is a file path relative to `input/`. For an eval that declares `input_files`:
 
 - its producer sees only the listed files, so one eval's inputs cannot leak into another eval's prompt;
-- its judge sees the same files, so it can check the output against what the producer was actually given.
+- its judge sees the same files, so it can check the output against what the producer was actually given. The judge reads the copy the harness made for the producer, which stays beside the eval's output in `.phase-workspaces/producer/input/`, so a file you edit in `input/` during a run does not change what the judge is shown. A run that has to judge an eval whose copy lacks a declared file stops and asks you to remove that eval's output, so the producer runs again.
+
+The harness keeps its own files in each eval's output directory: the `.phase-workspaces/` folder, the producer and judge transcripts, and `verifier-result.json`. A producer response that names one of those paths as an output file stops the run, because the file would replace a record the harness or the judge relies on.
 
 An empty list gives the producer no input files. An eval without `input_files` keeps the default behavior, so existing projects are unaffected, and one project can mix both kinds. The harness checks the list when it loads the project and stops before any model call when an entry is missing, is not a regular file, leaves `input/`, passes through a symbolic link, or is listed twice.
 
@@ -605,7 +607,7 @@ Set `show_output_to_researcher` to `true` when you want the determinizer to see 
 
 Changing this setting changes `config.json`, so a run started under the other setting cannot be resumed; see [Run manifest](#run-manifest).
 
-`--resume` reuses a persisted verdict only when its command and output-file hashes still match; a verdict that does not match stops the run with an `Invalid verifier result` error, it is not run again. Resume also checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is not verified; generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
+`--resume` reuses a persisted verdict only when its command and output-file hashes still match; a verdict that does not match stops the run with an `Invalid verifier result` error, it is not run again. Resume also checks every reused score against its judge transcript plus that verdict. An imported baseline (`smoke`, `research`) is checked against its stored verdicts in the same way, and the verifier is not run on it; see [what an imported baseline must pass](#what-an-imported-baseline-must-pass). Generate the baseline with the `baseline` command when a verifier is configured, so baseline and candidates are capped by the same rule.
 
 ## Baseline
 
@@ -645,6 +647,23 @@ Each score file must match the `EvalScore` shape:
   "summary": "Baseline is understandable but incomplete."
 }
 ```
+
+### What an imported baseline must pass
+
+The baseline's scores decide which iterations count as regressions, so `smoke` and `research` check every imported score the way the harness checks its own, and stop with the file's path and the reason when one fails:
+
+| Check                                                                                                                                 | Example of a rejected file                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| The score passes the [score checks](#score-checks).                                                                                   | `total_score` is 0.2 and its one dimension scores 0.9.                          |
+| The score is for an eval in `evals/eval-cases.json`, and each eval has one score per run.                                             | A score is left over from an eval you removed.                                  |
+| With a [verifier](#verifier) configured, the score records the verifier's verdict, and that verdict matches the one stored beside it. | The baseline was generated before you added the verifier, or assembled by hand. |
+| Without a verifier configured, the score records no verdict.                                                                          | The baseline was generated with a verifier that `config.json` no longer has.    |
+
+The same checks run on every run of a repeated baseline (`runs_per_eval` above 1).
+
+A baseline you assemble by hand has no producer transcript for the verifier to read, so it cannot be imported into a project that configures a verifier. Generate that baseline with the [`baseline` command](#generate-an-initial-baseline).
+
+Score files in the format the first versions of the harness wrote (`scores` and `composite_score` in place of `dimensions` and `total_score`) are converted and then checked like any other. The conversion gives every dimension a maximum of 3 and uses the eval type as the track id, so such a file passes only when the project is configured that way. Otherwise, rewrite it in the shape above or generate a new baseline.
 
 ## Credentials
 
@@ -953,7 +972,7 @@ Both are warnings. The run continues.
 
 ### Score checks
 
-The harness rejects a score before persisting it when its numbers disagree. A score must name the configured eval, eval type and track; carry each configured scoring dimension exactly once with the configured `max_score`; keep each dimension's `score` at or below its `max_score`; have a `max_score` equal to the sum of the configured dimensions; and have a `total_score` equal to the sum of its dimension scores. The same checks apply to a fresh judge response, a file-backed score, and a score reused by `--resume`. A hand-assembled baseline imported with `smoke` or `research` is not checked this way, because legacy baselines use a different scoring shape.
+The harness rejects a score before persisting it when its numbers disagree. A score must name the configured eval, eval type and track; carry each configured scoring dimension exactly once with the configured `max_score`; keep each dimension's `score` at or below its `max_score`; have a `max_score` equal to the sum of the configured dimensions; and have a `total_score` equal to the sum of its dimension scores. The same checks apply to a fresh judge response, a file-backed score, a score reused by `--resume`, and every score of a baseline imported by `smoke` or `research`. See [what an imported baseline must pass](#what-an-imported-baseline-must-pass).
 
 ## Inspect Results
 
