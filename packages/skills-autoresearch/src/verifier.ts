@@ -40,6 +40,7 @@ const MAX_PERSISTED_OUTPUT_CHARS = 4_000;
 /** How much verifier output is copied into the score when `show_output_to_researcher` is on. */
 const MAX_SCORE_DETAIL_CHARS = 2_000;
 const MAX_VERIFIER_OUTPUT_BYTES = 1024 * 1024;
+const VERIFIER_WORKSPACE = "verifier";
 /** The harness's own model credential. The verifier's output is persisted, and can be shown to the researcher. */
 const WITHHELD_ENVIRONMENT_VARIABLES = ["ANTHROPIC_API_KEY"];
 
@@ -104,7 +105,7 @@ async function loadOrRunVerifier(options: VerifyEvalOptions, verifier: VerifierC
     throw new Error(`Cannot verify ${subject}: a verifier is configured, but ${resultPath} is missing`);
   }
 
-  const verifierOutputDir = join(options.evalOutputDir, PHASE_WORKSPACES_DIRECTORY, "verifier", "output");
+  const verifierOutputDir = join(options.evalOutputDir, PHASE_WORKSPACES_DIRECTORY, VERIFIER_WORKSPACE, "output");
   await rm(dirname(verifierOutputDir), { recursive: true, force: true });
   await mkdir(verifierOutputDir, { recursive: true });
   for (const file of outputFiles) {
@@ -256,6 +257,28 @@ function describeFailure(result: VerifierResult, includeOutput: boolean): string
   }
   const output = [result.stderr.trim(), result.stdout.trim()].filter(Boolean).join("\n");
   return output ? `${reason}\n${tail(output, MAX_SCORE_DETAIL_CHARS)}` : reason;
+}
+
+/**
+ * Whether a score's `verification.detail` holds text the verifier command
+ * printed. `describeFailure` writes one line saying how the verifier ended,
+ * and adds the command's output after a line break only when the project
+ * shows it.
+ */
+export function detailCarriesVerifierOutput(detail: string | undefined): boolean {
+  return detail !== undefined && detail.includes("\n");
+}
+
+/**
+ * Whether a "/"-separated path lies in an eval's verifier workspace. The
+ * verifier command runs there and the directory is kept, so it can hold files
+ * the command wrote, such as a hidden test it copied beside the output.
+ */
+export function isInVerifierWorkspace(path: string): boolean {
+  const segments = path.split("/");
+  return segments.some(
+    (segment, index) => segment === PHASE_WORKSPACES_DIRECTORY && segments[index + 1] === VERIFIER_WORKSPACE
+  );
 }
 
 function tail(text: string, maxChars: number): string {

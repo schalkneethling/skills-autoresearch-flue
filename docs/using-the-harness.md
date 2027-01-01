@@ -594,11 +594,16 @@ The default hides the output so that a verifier can run hidden checks: tests the
 
 Set it to `true` when the verifier checks something the researcher should fix directly, such as JSON that does not parse, and write failure messages to stderr that explain what to fix.
 
-Hiding the output covers the score, which is the only place the harness copies it. Three things remain yours to arrange:
+Hiding the output covers the score, which is the only place the harness copies it, and what [`determinize report`](#read-only-determinization-report) reads. Two things remain yours to arrange:
 
 - Keep hidden check files out of `evals/`, `reference/` and the seed skill. The research prompt includes those directories, so a test file stored there is shown to the researcher in full. A directory such as `hidden-checks/` in the project root is not read by any prompt.
 - The exit code is shown. A verifier that encodes which check failed in its exit code tells the researcher that much.
-- `determinize report` reads an iteration's `outputs/` directory, which holds `verifier-result.json`, so the determinizer model does see verifier output. It is a separate command with its own model, and its report goes to you, not to the researcher.
+
+`determinize report` follows the same setting. Its model (the determinizer) does not edit the skill, but the report it writes includes `prompts/research.md`, which is meant to be handed to an agent that does. With the default, the command leaves two things out of what the determinizer reads: every `verifier-result.json`, and every file in an eval's verifier workspace (`.phase-workspaces/verifier/`), where your command runs and may leave files of its own, such as a hidden test it copied beside the output. So nothing the verifier printed or wrote reaches the determinizer. It still learns from the score files that an eval failed verification and how the verifier ended.
+
+The command stops before the model call when a score it would send still holds verifier output. That happens when the scores were written while `show_output_to_researcher` was `true` and you have since turned it off. Start a fresh run, or turn the setting back on.
+
+Set `show_output_to_researcher` to `true` when you want the determinizer to see the output, for example to judge whether the check could become tooling. It then reads the output kept in the scores (the last 2,000 characters), the files in the verifier workspaces, and an iteration's `verifier-result.json` files.
 
 Changing this setting changes `config.json`, so a run started under the other setting cannot be resumed; see [Run manifest](#run-manifest).
 
