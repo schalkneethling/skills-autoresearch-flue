@@ -422,9 +422,6 @@ async function importRequiredBaseline(
 
 const IMPORTED_SCORE_REMEDY =
   "Correct the file, or move workspace/baseline aside and generate a new baseline with the baseline command.";
-const OLDER_SCORE_FORMAT_NOTE =
-  "The file uses the older score format, which the harness converts with a maximum of 3 for every dimension " +
-  "and the eval type as the track id. ";
 
 /**
  * The baseline's scores decide which iterations count as regressions, so an
@@ -439,7 +436,7 @@ async function assertImportedScoresPassScoreChecks(
   outputRoot: string
 ): Promise<void> {
   const seen = new Set<string>();
-  for (const { score, source, converted } of entries) {
+  for (const { score, source } of entries) {
     const subject = `Imported baseline score ${source}`;
     try {
       const evalCase = project.evals.evals.find((candidate) => candidate.id === score.eval_id);
@@ -454,9 +451,7 @@ async function assertImportedScoresPassScoreChecks(
       await assertImportedScoreCarriesVerdict(project, evalCase, outputRoot, score, subject);
     } catch (error) {
       const reason = (error as Error).message.replace(/\.$/u, "");
-      throw new Error(`${reason}. ${converted ? OLDER_SCORE_FORMAT_NOTE : ""}${IMPORTED_SCORE_REMEDY}`, {
-        cause: error
-      });
+      throw new Error(`${reason}. ${IMPORTED_SCORE_REMEDY}`, { cause: error });
     }
   }
 }

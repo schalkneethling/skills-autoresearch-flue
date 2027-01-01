@@ -25,6 +25,7 @@ All notable changes to `@schalkneethling/skills-autoresearch` will be documented
 - Reject symbolic links in skill directories and in directories mounted into prompts.
 - Show the judge the input files its eval's producer received, from the copy made for the producer, and not the project's `input/` files as they are when the judge starts.
 - Refuse a producer output file at a path the harness keeps for itself in an eval's output directory: `.phase-workspaces/`, the producer and judge transcripts, and `verifier-result.json`.
+- Remove the conversion of score files in the format the first harness versions wrote (`scores` and `composite_score`). A baseline that still uses it is refused with a message that names the file; rewrite it in the current format or generate a new baseline.
 
 ## 0.1.0
 

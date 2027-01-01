@@ -132,7 +132,7 @@ async function readScoreFiles(directory: string): Promise<EvalScore[]> {
   for (const file of files.filter((name) => /^scores-\d+\.json$/u.test(name)).sort(compareCodePoints)) {
     const path = join(directory, file);
     const contents = await readBoundedRegularFile(path, MAX_SCORE_FILE_BYTES, "Score file", "1 MiB");
-    // The baseline directory may hold imported scores in the legacy shape, so use the baseline parser.
+    // A score file holds one score or a list of them, so use the parser the baseline import uses.
     scores.push(...parseScoreFile(JSON.parse(contents.toString("utf8")), path));
   }
   return scores;

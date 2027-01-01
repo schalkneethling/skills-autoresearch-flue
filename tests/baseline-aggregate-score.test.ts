@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { aggregateScores } from "../packages/skills-autoresearch/src/aggregate.js";
 import { importBaselineArtefacts } from "../packages/skills-autoresearch/src/baseline.js";
 import { parseEvalScore } from "../packages/skills-autoresearch/src/score.js";
@@ -28,96 +28,61 @@ test("imports baseline artefacts and reports missing files without overwriting",
   expect(imported.missing.some((item) => item.includes("eval-2"))).toBe(true);
 });
 
-test("imports the real frontend-security baseline fixture", async () => {
-  const baseline = resolve("fixtures", "baseline", "frontend-security");
-  const imported = await importBaselineArtefacts(baseline, [
-    "eval-1",
-    "eval-2",
-    "eval-3",
-    "eval-4",
-    "eval-5",
-    "eval-6"
-  ]);
+test("imports every summary and analysis file beside the scores", async () => {
+  const baseline = join(await tempProject(), "workspace", "baseline");
+  await mkdir(join(baseline, "eval-1", "input"), { recursive: true });
+  await mkdir(join(baseline, "eval-1", "output"), { recursive: true });
+  await writeFile(join(baseline, "eval-1", "task.md"), "Task");
+  await writeFile(join(baseline, "scores-0.json"), JSON.stringify(score("eval-1", "detect-and-fix", "audit", 3, 3)));
+  await writeFile(join(baseline, "scores-1.json"), JSON.stringify(score("eval-2", "secure-author", "authoring", 1, 3)));
+  await writeFile(join(baseline, "summary.json"), JSON.stringify({ average: 2 }));
+  await writeFile(join(baseline, "summary-audit.json"), JSON.stringify({ eval_type: "detect-and-fix" }));
+  await writeFile(join(baseline, "analysis-audit.md"), "The audit track.");
+  await writeFile(join(baseline, "analysis-authoring.md"), "The authoring track.");
+
+  const imported = await importBaselineArtefacts(baseline, ["eval-1"]);
 
   expect(imported.missing).toEqual([]);
-  expect(imported.scores).toHaveLength(6);
-  expect(imported.scores[0]).toMatchObject({
-    eval_id: "eval-1",
-    eval_type: "detect-and-fix",
-    total_score: 3,
-    max_score: 3
-  });
-  expect(imported.scores[4]).toMatchObject({
-    eval_id: "eval-5",
-    eval_type: "secure-author",
-    total_score: 1
-  });
-  expect(imported.summaries.summary).toMatchObject({ overall_composite: 2.25 });
-  expect(imported.summaries["summary-audit"]).toMatchObject({ eval_type: "detect-and-fix" });
-  expect(imported.analyses.audit).toContain("audit");
-  expect(imported.analyses.authoring).toContain("authoring");
+  expect(imported.scores.map((item) => item.eval_id)).toEqual(["eval-1", "eval-2"]);
+  expect(imported.summaries.summary).toEqual({ average: 2 });
+  expect(imported.summaries["summary-audit"]).toEqual({ eval_type: "detect-and-fix" });
+  expect(imported.analyses).toEqual({ audit: "The audit track.", authoring: "The authoring track." });
   expect(imported.evalArtefacts["eval-1"].outputDir).toContain(join("eval-1", "output"));
 });
 
-test("normalizes legacy baseline score totals and summaries", async () => {
+test("refuses a score file in the format the first harness versions wrote, and says what to do", async () => {
   const baseline = join(await tempProject(), "workspace", "baseline");
   await mkdir(baseline, { recursive: true });
+  const scorePath = join(baseline, "scores-0.json");
   await writeFile(
-    join(baseline, "scores-0.json"),
+    scorePath,
     JSON.stringify({
       eval_id: 1,
-      eval_name: "Named legacy eval",
-      eval_type: "legacy",
+      eval_name: "An eval scored by an early harness version",
+      eval_type: "detect-and-fix",
       composite_score: 2.5,
       scores: { quality: { score: 1, justification: "Imported" } }
     })
   );
-  await writeFile(
-    join(baseline, "scores-1.json"),
-    JSON.stringify({
-      eval_id: "custom-eval",
-      eval_type: "legacy",
-      scores: { quality: { score: 2, justification: "Imported" } }
-    })
+
+  await expect(importBaselineArtefacts(baseline, [])).rejects.toThrow(
+    `Invalid baseline score ${scorePath}: the file uses the score format of the first harness versions ` +
+      "(`scores` and `composite_score` in place of `dimensions` and `total_score`), which the harness no longer reads. " +
+      "Rewrite it in the current format, or generate a new baseline with the baseline command."
   );
-
-  const imported = await importBaselineArtefacts(baseline, []);
-
-  expect(imported.scores).toMatchObject([
-    {
-      eval_id: "eval-1",
-      eval_type: "legacy",
-      track_id: "legacy",
-      total_score: 2.5,
-      max_score: 3,
-      summary: "Named legacy eval"
-    },
-    {
-      eval_id: "custom-eval",
-      eval_type: "legacy",
-      track_id: "legacy",
-      total_score: 2,
-      max_score: 3,
-      summary: "Imported custom-eval"
-    }
-  ]);
 });
 
-test("reports both current and legacy schema failures for malformed baseline scores", async () => {
+test("a malformed score is reported once, with its file and the fields that are wrong", async () => {
   const baseline = join(await tempProject(), "workspace", "baseline");
   await mkdir(baseline, { recursive: true });
   await writeFile(join(baseline, "scores-7.json"), JSON.stringify({ eval_id: false, scores: "invalid" }));
 
-  await expect(importBaselineArtefacts(baseline, [])).rejects.toMatchObject({
-    name: "AggregateError",
-    errors: expect.any(Array)
-  });
-  const error = (await importBaselineArtefacts(baseline, []).catch((cause: unknown) => cause)) as AggregateError;
-  expect(error.errors).toHaveLength(2);
-  expect(error.errors[0]).toBeInstanceOf(Error);
-  expect(String((error.errors[0] as Error).message)).toContain("scores-7.json");
-  expect(error.errors[1]).toBeInstanceOf(Error);
-  expect(String((error.errors[1] as Error).message)).toMatch(/eval_id|scores/u);
+  const error = await importBaselineArtefacts(baseline, []).catch((cause: unknown) => cause);
+
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(AggregateError);
+  expect((error as Error).message).toContain("scores-7.json");
+  expect((error as Error).message).toContain("eval_id");
 });
 
 test("aggregates arbitrary configured tracks", () => {
@@ -133,7 +98,7 @@ test("aggregates arbitrary configured tracks", () => {
 test("aggregates by track id before falling back to eval type", () => {
   const scores = [
     score("audit-001", "detect-and-fix", "audit", 2, 2),
-    score("legacy-001", "detect-and-fix", undefined as unknown as string, 1, 2),
+    score("untracked-001", "detect-and-fix", undefined as unknown as string, 1, 2),
     score("other-001", "detect-and-fix", "other", 2, 2)
   ];
   expect(() => aggregateScores(securityConfig, scores)).toThrow(
